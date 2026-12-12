@@ -30,7 +30,7 @@ The legacy command encoder truncates `command*100` to an integer. Values below
 0.01 become zero. A command value of 0.01 must **not** be assumed to produce
 0.01 m/s: the observed vehicle reported up to about 0.11 m/s in the failed
 20-mm test. This patch does not establish the command-to-speed calibration.
-No new floor motion test is authorized merely by passing the mock tests.
+Passing the mock tests does not establish safe low-speed floor motion.
 
 ## Offline and virtual-serial checks
 
@@ -62,3 +62,11 @@ with `allow_motion=false`. Preserve the starting odometry with `initial_x_m`,
 
 The original C++ package identifies its license as BSD-3-Clause and retains
 its original source notices in the staged copy.
+
+`activate_stopped_driver.py` verifies a matching virtual-test binary hash,
+fresh stationary odometry, no active velocity publisher, and the exact old
+process executable. It saves the previous command and odometry, replaces only
+that process, checks `allow_motion=false`, and confirms stationary odometry
+again. It never publishes a velocity or automatically enables the new driver.
+The old startup launch remains unchanged; after a reboot it still selects the
+old binary unless the startup is deliberately updated later.
