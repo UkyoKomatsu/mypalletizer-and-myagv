@@ -1,0 +1,5 @@
+numpy>=1.24,<3
+opencv-python>=4.9,<5
+pymycobot==4.0.6
+pyrealsense2>=2.55,<3
+ultralytics>=8.4.48,<9

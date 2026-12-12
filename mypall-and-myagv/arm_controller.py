@@ -13,6 +13,11 @@ from pymycobot import MyPalletizerSocket
 import config
 from camera_controller import CameraController
 
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+
 
 # ==========================================================
 # PID
@@ -87,7 +92,7 @@ class ArmController:
 
         self.mc = MyPalletizerSocket(
 
-            "10.42.10.101",
+            config.PIN,
 
             9000
 
@@ -123,22 +128,20 @@ class ArmController:
         # --------------------------------------
         # ROS
         # --------------------------------------
+        rclpy.init()
+        self.node = Node("move_agv")
+        self.pub = self.node.create_publisher(Twist,'/cmd_vel',10)
+        self.odom_x = 0
+        self.odom_y = 0
 
+        def callback(msg):
+            self.odom_x = msg.pose.pose.position.x
+            self.odom_y = msg.psoe.pose.position.y
+        self.msg = Twist()
 
-        # rclpy.init(args=None)
+        self.node = Node('odom_reader')
+        self.node.create_subscription(Odometry,'/odom',callback,10)
 
-        # self.node = rclpy.create_node("arm_controller")
-
-        # stamped = self.node.declare_parameter('stamped', False).value
-        # if stamped:
-        #     self.TwistMsg = geometry_msgs.msg.TwistStamped
-        # else:
-        #     self.TwistMsg = geometry_msgs.msg.Twist
-        # self.cmd_vel_pub = self.node.create_publisher(
-        #     self.TwistMsg,
-        #     "/cmd_vel",
-        #     10
-        # )
 
     # ======================================================
     # Safe API
@@ -237,49 +240,49 @@ class ArmController:
             print("OUT OF RANGE(Z_LOWER)")
             self.shutdown()
             return 
-    # def coodrs_range_checker(self,coords):
-    #     if coords[0] > config.X_COORD_UPPER:
-    #         print("OUT OF RANGE(X_UPPER)")
-    #         return "move_x+"
-    #     if coords[0] < config.X_COORD_LOWER:
-    #         print("OUT OF RANGE(X_LOWER)")
-    #         return "move_x-"
+    def coodrs_range_checker(self,coords):
+        if coords[0] > config.X_COORD_UPPER:
+            print("OUT OF RANGE(X_UPPER)")
+            return "move_x+"
+        if coords[0] < config.X_COORD_LOWER:
+            print("OUT OF RANGE(X_LOWER)")
+            return "move_x-"
         
-    #     if coords[1] > config.Y_COORD_UPPER:
-    #         print("OUT OF RANGE(Y_UPPER)")
-    #         return "move_y+"
-    #     if coords[1] < config.Y_COORD_LOWER:
-    #         print("OUT OF RANGE(Y_LOWER)")
-    #         return "move_y-"
+        if coords[1] > config.Y_COORD_UPPER:
+            print("OUT OF RANGE(Y_UPPER)")
+            return "move_y+"
+        if coords[1] < config.Y_COORD_LOWER:
+            print("OUT OF RANGE(Y_LOWER)")
+            return "move_y-"
         
-    #     if coords[2] > config.Z_COORD_UPPER:
-    #         print("OUT OF RANGE(Z_UPPER)")
-    #         return 
-    #     if coords[2] < config.Z_COORD_LOWER:
-    #         print("OUT OF RANGE(Z_LOWER)")
-    #         return 
+        if coords[2] > config.Z_COORD_UPPER:
+            print("OUT OF RANGE(Z_UPPER)")
+            return 
+        if coords[2] < config.Z_COORD_LOWER:
+            print("OUT OF RANGE(Z_LOWER)")
+            return 
         
-    # def anlges_range_checker(self,angles):
-    #     if angles[0] > config.J1_ANGLE_UPPER:
-    #         print("OUT OF RANGE(J1_UPPER)")
-    #         return 
-    #     if angles[0] < config.J1_ANGLE_LOWER:
-    #         print("OUT OF RANGE(J1_LOWER)")
-    #         return 
+    def anlges_range_checker(self,angles):
+        if angles[0] > config.J1_ANGLE_UPPER:
+            print("OUT OF RANGE(J1_UPPER)")
+            return 
+        if angles[0] < config.J1_ANGLE_LOWER:
+            print("OUT OF RANGE(J1_LOWER)")
+            return 
         
-    #     if angles[1] > config.J2_ANGLE_UPPER:
-    #         print("OUT OF RANGE(j2_UPPER)")
-    #         return 
-    #     if angles[1] < config.J2_ANGLE_LOWER:
-    #         print("OUT OF RANGE(j2_LOWER)")
-    #         return 
+        if angles[1] > config.J2_ANGLE_UPPER:
+            print("OUT OF RANGE(j2_UPPER)")
+            return 
+        if angles[1] < config.J2_ANGLE_LOWER:
+            print("OUT OF RANGE(j2_LOWER)")
+            return 
         
-    #     if angles[2] > config.J3_ANGLE_UPPER:
-    #         print("OUT OF RANGE(j2_UPPER)")
-    #         return 
-    #     if angles[2] < config.J3_ANGLE_LOWER:
-    #         print("OUT OF RANGE(j3_LOWER)")
-    #         return 
+        if angles[2] > config.J3_ANGLE_UPPER:
+            print("OUT OF RANGE(j2_UPPER)")
+            return 
+        if angles[2] < config.J3_ANGLE_LOWER:
+            print("OUT OF RANGE(j3_LOWER)")
+            return 
         
         
         
@@ -867,7 +870,7 @@ class ArmController:
         try:
             self.mc.sync_send_coords([150,0,80,0],10,15)
             time.sleep(1)
-            # self.mc.release_all_servos()
+            self.mc.release_all_servos()
             self.mc.set_gripper_state(10,100)
             
 

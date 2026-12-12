@@ -12,6 +12,7 @@ def callback(msg):
     global x,y
     x = msg.pose.pose.position.x
     y = msg.pose.pose.position.y
+    
 msg = Twist()
 
 node = Node('odom_reader')
