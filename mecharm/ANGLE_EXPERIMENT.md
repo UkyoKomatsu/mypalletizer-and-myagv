@@ -7,6 +7,8 @@
 今回の走行を正常な往復試験として扱わない。自動復帰も実行していない。
 異常記録はDockerのマウント先の `ROS2/.angle-runtime/motion_inhibit.json` に保存し、
 コンテナを作り直しても走行禁止を維持する。実機側を修正・検証するまで削除しない。
+実機側の27バイト形式ドライバーの調査と別ビルドの停止処理は
+[driver_safety](../ROS2/driver_safety/README.md) を参照。
 
 既存の中央把持をベースに、撮影角度だけを変えて比較する。
 myAGV は ROS 2 Galactic の Docker 内で、D435i と mechArm は Windows で扱う。
