@@ -15,6 +15,9 @@ import sys
 import time
 
 
+INHIBIT = Path("/tmp/lego-angle/motion_inhibit.json")
+
+
 def wrap(angle):
     return math.atan2(math.sin(angle), math.cos(angle))
 
@@ -45,20 +48,25 @@ class OdometryDrive:
         import rclpy
         from geometry_msgs.msg import Twist
         from nav_msgs.msg import Odometry
-        from rclpy.qos import qos_profile_sensor_data
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
+        from rclpy.duration import Duration
 
         self.ros, self.Twist = rclpy, Twist
         rclpy.init()
         self.node = rclpy.create_node("angle_experiment_agv")
         self.publisher = None
-        if args.command == "move":
-            self.publisher = self.node.create_publisher(Twist, args.cmd_topic, 10)
+        if args.command in ("move", "stop"):
+            self.publisher = self.node.create_publisher(
+                Twist, args.cmd_topic, QoSProfile(depth=1, lifespan=Duration(seconds=.2)))
         self.subscription = self.node.create_subscription(
-            Odometry, args.odom_topic, self.callback, qos_profile_sensor_data)
+            Odometry, args.odom_topic, self.callback,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.args, self.current = args, None
         self.received, self.last_stamp = None, None
         self.sequence = 0
         self.trajectory = []
+        self.commands = []
+        self.clock_offset = None
 
     def callback(self, msg):
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
@@ -77,6 +85,8 @@ class OdometryDrive:
             return
         self.last_stamp = stamp
         self.received = time.monotonic()
+        offset = self.received-stamp
+        self.clock_offset = offset if self.clock_offset is None else min(self.clock_offset, offset)
         self.sequence += 1
         self.current = dict(x=p.x, y=p.y,
                             yaw=math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z)),
@@ -110,10 +120,30 @@ class OdometryDrive:
 
     def stop(self):
         if self.publisher is None:
-            return
-        for _ in range(10):
-            self.publisher.publish(self.Twist())
+            return None
+        deadline, last_send = time.monotonic()+8., 0.
+        settled, sequence = 0, self.sequence
+        while time.monotonic() < deadline:
+            now = time.monotonic()
+            if now-last_send >= .1:
+                self.publish(self.Twist())
+                last_send = now
             self.spin()
+            if self.received is None or time.monotonic()-self.received > .2:
+                settled = 0
+                continue
+            if sequence != self.sequence:
+                p = self.current
+                settled = settled+1 if math.hypot(p["vx"], p["vy"]) <= .003 and abs(p["wz"]) <= .01 else 0
+                sequence = self.sequence
+            if settled >= 8:
+                return dict(self.current)
+        raise RuntimeError("Zero velocity sent, but actual stopped feedback was not confirmed within 8 seconds")
+
+    def publish(self, command):
+        self.commands.append(dict(monotonic=time.monotonic(), vx=command.linear.x,
+                                  vy=command.linear.y, wz=command.angular.z))
+        self.publisher.publish(command)
 
     def move(self, origin, x, y):
         start = self.wait_stopped()
@@ -140,9 +170,14 @@ class OdometryDrive:
         while time.monotonic() < deadline:
             self.spin()
             now = time.monotonic()
-            if self.received is None or now-self.received > .6:
+            if self.received is None or now-self.received > .2:
                 raise RuntimeError("Odometry is stale; stopped")
             p = self.current
+            feedback_delay = self.received-p["stamp"]-self.clock_offset
+            if feedback_delay > .15:
+                raise RuntimeError("Odometry delivery lag exceeds 150 ms")
+            if math.hypot(p["vx"], p["vy"]) > self.args.speed*1.5+.005:
+                raise RuntimeError("Measured speed exceeds the requested low-speed limit")
             if p["frame_id"] != origin["frame_id"] or p["child_frame_id"] != origin["child_frame_id"]:
                 raise RuntimeError("Odometry frame changed during motion")
             error = math.hypot(target[0]-p["x"], target[1]-p["y"])
@@ -152,6 +187,10 @@ class OdometryDrive:
             if error > initial_error + .015:
                 raise RuntimeError("AGV is moving away from the target")
             travel = math.hypot(p["x"]-start["x"], p["y"]-start["y"])
+            direction = (target[0]-start["x"], target[1]-start["y"])
+            remaining_dot = direction[0]*(target[0]-p["x"]) + direction[1]*(target[1]-p["y"])
+            if distance > self.args.tolerance and remaining_dot < 0 and error > self.args.tolerance:
+                raise RuntimeError("Target was passed; no automatic reversal")
             if travel > self.args.max_distance + .01:
                 raise RuntimeError("Measured travel limit exceeded")
             if error < best_error - .001:
@@ -176,7 +215,7 @@ class OdometryDrive:
                 cmd.linear.x, cmd.linear.y = previous_v
                 cmd.angular.z = wz
             sequence, previous_time = self.sequence, now
-            self.publisher.publish(cmd)
+            self.publish(cmd)
             if settled >= 8:
                 return dict(origin=origin, start=start, current=dict(p), target_xy=target,
                             error_m=error, heading_error_deg=math.degrees(heading_error))
@@ -184,7 +223,7 @@ class OdometryDrive:
 
     def close(self):
         try:
-            self.stop()
+            return self.stop()
         finally:
             self.node.destroy_node()
             self.ros.shutdown()
@@ -192,7 +231,7 @@ class OdometryDrive:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("snapshot", "inspect", "move", "cancel"))
+    parser.add_argument("command", choices=("snapshot", "inspect", "move", "cancel", "stop", "inhibit"))
     parser.add_argument("--origin", required=True, help="Saved starting odometry JSON")
     parser.add_argument("--x-m", type=float, default=0.)
     parser.add_argument("--y-m", type=float, default=0.)
@@ -201,12 +240,21 @@ def main(argv=None):
     parser.add_argument("--tolerance", type=float, default=.002)
     parser.add_argument("--cmd-topic", default="/cmd_vel")
     parser.add_argument("--odom-topic", default="/odom")
+    parser.add_argument("--reason", default="Motion fault requires driver investigation")
     args = parser.parse_args(argv)
     if (not all(math.isfinite(v) for v in [args.x_m, args.y_m, args.speed, args.max_distance, args.tolerance])
             or not 0 < args.speed <= .02 or not .0005 <= args.tolerance <= .003
             or not 0 < args.max_distance <= .5
             or math.hypot(args.x_m, args.y_m) > args.max_distance):
         parser.error("Invalid distance/speed; speed <= 0.02 m/s, travel <= 0.5 m")
+    if args.command == "inhibit":
+        save(INHIBIT, dict(reason=args.reason, created_unix=time.time()))
+        print("AGV_RESULT " + json.dumps(dict(ok=True, motion_inhibited=True, reason=args.reason)), flush=True)
+        return 0
+    if args.command == "move" and INHIBIT.exists():
+        print("AGV_RESULT " + json.dumps(dict(ok=False, error="Motion inhibited after a real motion fault",
+                                             inhibit=json.loads(INHIBIT.read_text()))), flush=True)
+        return 1
     if args.command == "cancel":
         pid_path = Path(args.origin + ".pid")
         if pid_path.exists():
@@ -248,9 +296,13 @@ def main(argv=None):
             current = drive.wait_stopped()
             if args.command == "snapshot":
                 save(args.origin, current)
-            result = dict(ok=True, origin=current, current=current)
-        else:
+            result = dict(ok=True, origin=current, current=current, motion_inhibited=INHIBIT.exists())
+            if INHIBIT.exists():
+                result["inhibit"] = json.loads(INHIBIT.read_text())
+        elif args.command == "move":
             result = dict(ok=True, **drive.move(origin, args.x_m, args.y_m))
+        else:
+            result = dict(ok=True, current=drive.stop(), stop_confirmed=True)
     except (Exception, KeyboardInterrupt) as exc:
         result = dict(ok=False, error=str(exc) or type(exc).__name__)
         if drive is not None:
@@ -258,10 +310,15 @@ def main(argv=None):
     finally:
         if drive is not None:
             try:
-                drive.close()
+                stopped = drive.close()
+                if stopped is not None:
+                    result.update(current_after_stop=stopped, stop_confirmed=True)
             except Exception as exc:
-                result.update(ok=False, stop_error=str(exc))
+                result.update(ok=False, stop_error=str(exc), stop_confirmed=False)
+            if args.command in ("move", "stop") and not result["ok"]:
+                save(INHIBIT, dict(reason=result.get("error", result.get("stop_error")), created_unix=time.time()))
             result["trajectory"] = drive.trajectory
+            result["commands"] = drive.commands
             save(args.origin + ".last.json", result)
         print("AGV_RESULT " + json.dumps(result), flush=True)
         pid_path.unlink(missing_ok=True)

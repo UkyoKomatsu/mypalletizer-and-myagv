@@ -1,5 +1,11 @@
 # 撮影角度と中央把持の実験
 
+2026-12-12 の実機確認で、0.01 m/s 指令の20 mm後退に対して、オドメトリに
+最大約0.11 m/s、停止後約262 mmの後退が記録された。ユーザーも実際の大きな後退を
+確認した。**現在は走行を禁止する記録をDocker内に置き、追加走行・把持を停止中。**
+低速指令と実速度の対応、停止遅延が解決するまで実験モードを実機運用しない。
+今回の走行を正常な往復試験として扱わない。自動復帰も実行していない。
+
 既存の中央把持をベースに、撮影角度だけを変えて比較する。
 myAGV は ROS 2 Galactic の Docker 内で、D435i と mechArm は Windows で扱う。
 現構成では D435i の USB デバイスが Docker に渡っていないため、Windows
@@ -16,6 +22,11 @@ myAGV は ROS 2 Galactic の Docker 内で、D435i と mechArm は Windows で�
 | 300 mm | 0° | 0 mm | 0 mm |
 | 300 mm | 5° | 26.147 mm | −1.142 mm |
 | 300 mm | 30° | 150.000 mm | −40.192 mm |
+| 200 mm | 0° | 0 mm | 0 mm |
+| 200 mm | 5° | 17.431 mm | −0.761 mm |
+| 200 mm | 30° | 100.000 mm | −26.795 mm |
+
+現在の距離の既定値はユーザーの実測に合わせて200 mm。300 mmは計算例。
 
 水平後退だけでカメラ高さを変えない場合、距離一定にはならない。
 カメラとフランジ間の並進・回転も使ってフランジ目標を求める。
@@ -36,14 +47,14 @@ PowerShell で `mecharm` フォルダから実行する。各回、人が LEGO �
 python -B angle_experiment.py geometry --distance-mm 300 --angles 0 5 30 --output angle_geometry
 
 # LEGO が見える停止姿勢で、照準用の基準を記録。ロボットは動かさない。
-# 300 mm の0°カメラ姿勢について逆運動学を確認する。
+# 設定距離（既定200 mm）の0°カメラ姿勢について逆運動学を確認する。
 python -B angle_experiment.py reference --reference angle_reference.json --output angle_setup
 
 # RGB-D受信・停止オドメトリ・アーム状態・各角度の到達可否を確認。動かさない。
 python -B angle_experiment.py preflight --reference angle_reference.json --output angle_preflight
 
 # 基準画像登録を別に1回、その後0°・5°・30°各5回。全試行、持ち上げ・格納なし。
-python -B angle_experiment.py run --execute --reference angle_reference.json --angles 0 5 30 --trials 5 --distance-mm 300 --grasp-depth-mm 8 --output angle_runs/session_01
+python -B angle_experiment.py run --execute --reference angle_reference.json --angles 0 5 30 --trials 5 --distance-mm 200 --grasp-depth-mm 8 --output angle_runs/session_01
 
 # 2×2は参照と画像基準を別に作る。
 python -B angle_experiment.py reference --shape LEGO_2_2 --reference angle_reference_2x2.json --output angle_setup_2x2
@@ -76,12 +87,16 @@ python -B angle_experiment.py reference --shape LEGO_2_2 --reference angle_refer
 既定は 0.01 m/s、上限 0.02 m/s、加速度制限 0.005 m/s²、位置許容差 2 mm。
 オドメトリ上の到達後、停止値が8回続くことを確認する。
 起動時に別の速度指令 publisher があれば実行しない。Nav2や手動操縦と同時に使わない。
-オドメトリの欠落・進捗なし・過大な向きの変化・距離上限・タイムアウトで停止指令を送る。
+オドメトリの欠落、150 msを超える相対配信遅延、実測速度超過、目標の通過、
+進捗なし・過大な向きの変化・距離上限・タイムアウトで停止指令を送る。
+受信・送信は最新1件のQoSとし、速度指令には200 msの有効期限を付ける。
+異常後はゼロ速度を送り、停止フィードバックが8回続くまで最大8秒確認する。
+確認できない場合は停止未確認として記録する。これらの修正後の走行試験は未実施。
 Ctrl+C/終了シグナルでも停止処理を行う。ROS や通信自体の故障を防ぐものではない。
 
 車輪のオドメトリは独立した外部位置計測ではない。低速でも実位置の完全な復帰や
 滑りゼロは保証しない。把持前に復帰の読取り誤差を座標変換へ反映する。
-アーム原点の車体 `base_link` 基準位置が分かる場合は
+アーム原点のオドメトリ子フレーム（現在 `base_footprint`）基準位置が分かる場合は
 `--arm-origin-agv-mm X Y Z` を指定すると、車体の微小回転による取付位置の移動も補う。
 未計測の場合は未計測として記録し、基準からのヨー変化が0.1°を超えたら中断する。
 0.1°以内でも取付位置に応じた残差は残る。

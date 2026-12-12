@@ -24,6 +24,12 @@ from angle_geometry import base_transform, camera_orbit, orbit_offset, transport
 REPO = Path(__file__).resolve().parents[1]
 
 
+class AgvMotionError(RuntimeError):
+    def __init__(self, receipt):
+        self.receipt = receipt
+        super().__init__("myAGV stopped: " + str(receipt.get("error", receipt.get("stop_error", "unknown error"))))
+
+
 def serializable(value):
     if isinstance(value, np.ndarray):
         return value.tolist()
@@ -76,7 +82,7 @@ class DockerAgv:
             raise RuntimeError("Docker ROS controller failed: " + (stderr or stdout)[-2000:])
         result = json.loads(lines[-1])
         if not result.get("ok") or process.returncode:
-            raise RuntimeError("myAGV stopped: " + json.dumps(result, ensure_ascii=False))
+            raise AgvMotionError(result)
         return result
 
 
@@ -367,6 +373,8 @@ def preflight(args):
         report["errors"].append("Camera: " + str(exc))
     try:
         report["agv"] = DockerAgv(args, uuid.uuid4().hex).call("snapshot")
+        if report["agv"].get("motion_inhibited"):
+            report["errors"].append("AGV motion is inhibited after the recorded real motion fault")
     except Exception as exc:
         report["errors"].append("Docker ROS: " + str(exc))
     try:
@@ -534,6 +542,8 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
     except (Exception, KeyboardInterrupt) as exc:
         result["status"] = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
         result["error"] = str(exc) or type(exc).__name__
+        if isinstance(exc, AgvMotionError):
+            result["agv_failure"] = exc.receipt
         result["elapsed_s"] = time.monotonic()-started
         result["survey_last_frame"] = recorder.last
         write_json(directory / "result.json", result)
@@ -586,7 +596,7 @@ def run(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("geometry", "reference", "preflight", "run", "agv-test", "aggregate"))
-    parser.add_argument("--distance-mm", type=float, default=300.)
+    parser.add_argument("--distance-mm", type=float, default=200.)
     parser.add_argument("--angles", type=float, nargs="+", default=[0., 5., 30.])
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--color", choices=config.TARGET_COLORS, default=config.TARGET_COLOR)
@@ -647,6 +657,8 @@ def main(argv=None):
             return 0
         return run(args)
     except (Exception, KeyboardInterrupt) as exc:
+        if isinstance(exc, AgvMotionError):
+            write_json(args.output / "agv_failure.json", exc.receipt)
         print("Stopped: " + (str(exc) or type(exc).__name__), file=sys.stderr, flush=True)
         return 130 if isinstance(exc, KeyboardInterrupt) else 1
 

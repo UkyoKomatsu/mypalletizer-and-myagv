@@ -103,6 +103,51 @@ class DriveTests(unittest.TestCase):
             drive.move(odom(), -.15, 0.)
 
 
+    def test_reported_overspeed_and_delayed_feedback_abort_before_publish(self):
+        for overspeed in (True, False):
+            drive = agv.OdometryDrive.__new__(agv.OdometryDrive)
+            drive.current = dict(odom(), stamp=90. if overspeed else 89., vx=.1 if overspeed else 0., vy=0., wz=0.)
+            drive.received, drive.clock_offset, drive.sequence = 100., 10., 1
+            drive.args = SimpleNamespace(cmd_topic="/cmd_vel", speed=.01, max_distance=.35, tolerance=.002)
+            drive.publisher = SimpleNamespace(get_subscription_count=lambda: 1,
+                                              publish=lambda _: self.fail("Must abort before a nonzero command"))
+            drive.node = SimpleNamespace(count_publishers=lambda _: 1)
+            drive.wait_stopped = lambda: dict(odom())
+            drive.spin = lambda: None
+            with patch.object(agv.time, "monotonic", return_value=100.):
+                with self.assertRaisesRegex(RuntimeError, "speed" if overspeed else "lag"):
+                    drive.move(odom(), -.02, 0.)
+
+    def test_actual_stop_must_be_confirmed(self):
+        drive = agv.OdometryDrive.__new__(agv.OdometryDrive)
+        drive.sequence, drive.received = 1, 100.
+        drive.current = dict(vx=.1, vy=0., wz=0.)
+        sent = []
+        drive.publisher = SimpleNamespace(publish=lambda msg: sent.append(msg))
+        drive.Twist = lambda: SimpleNamespace(linear=SimpleNamespace(x=0., y=0.), angular=SimpleNamespace(z=0.))
+        drive.commands = []
+        drive.spin = lambda: None
+        now = [100.]
+        def clock():
+            now[0] += .05
+            drive.received = now[0]
+            drive.sequence += 1
+            return now[0]
+        with patch.object(agv.time, "monotonic", side_effect=clock):
+            with self.assertRaisesRegex(RuntimeError, "stopped feedback was not confirmed"):
+                drive.stop()
+        self.assertTrue(sent)
+        self.assertTrue(all(msg.linear.x == 0. and msg.linear.y == 0. for msg in sent))
+
+    def test_motion_inhibit_prevents_ros_initialization(self):
+        with TemporaryDirectory() as temporary:
+            fault = Path(temporary) / "inhibit.json"
+            fault.write_text('{"reason":"Measured speed exceeded limit"}')
+            with patch.object(agv, "INHIBIT", fault), patch.object(agv, "OdometryDrive") as constructor:
+                self.assertEqual(agv.main(["move", "--origin", "/tmp/test/origin.json", "--x-m", "-.02"]), 1)
+                constructor.assert_not_called()
+
+
 class TrialOrderTests(unittest.TestCase):
     def exercise_trial(self, fail_return=False):
         from contextlib import nullcontext
@@ -197,6 +242,41 @@ class TrialOrderTests(unittest.TestCase):
         self.assertNotIn("close", events)
         self.assertEqual(saved["status"], "failed")
         self.assertIn("return failed", saved["error"])
+
+
+class MeasurementTests(unittest.TestCase):
+    def test_visible_edge_and_clipped_outline(self):
+        import cv2
+        image = np.zeros((480, 640, 3), np.uint8)
+        cv2.rectangle(image, (200, 150), (400, 250), (0, 255, 255), -1)
+        measured = experiment.edge_measurement(image.copy(), "yellow")
+        np.testing.assert_allclose(measured["midpoint_px"], [300., 150.], atol=1.)
+        clipped = np.zeros_like(image)
+        cv2.rectangle(clipped, (0, 150), (200, 250), (0, 255, 255), -1)
+        with self.assertRaisesRegex(ValueError, "clipped"):
+            experiment.edge_measurement(clipped, "yellow")
+
+    def test_aggregation_counts_failures_and_excludes_reference_capture(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            baseline = dict(midpoint_px=[300., 150.], edge_angle_deg=0.)
+            experiment.write_json(root / "baseline.json", baseline)
+            for number in range(1, 6):
+                result = dict(trial=number, angle_deg=30., status="failed" if number==5 else "grasped",
+                              elapsed_s=10., measured_angle_deg=30., measured_range_mm=300.)
+                if number < 5:
+                    result["grasp_image"] = dict(midpoint_px=[300.+number, 150.], edge_angle_deg=1.,
+                                                 edge_length_px=200., short_px=100., long_px=200.)
+                experiment.write_json(root / ("trial_%03d" % number) / "result.json", result)
+            experiment.write_json(root / "baseline_capture" / "result.json", dict(trial=0, angle_deg=0., status="grasped"))
+            experiment.aggregate(root)
+            summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(summary), 1)
+            self.assertEqual(summary[0]["attempts"], 5)
+            self.assertEqual(summary[0]["image_measured"], 4)
+            self.assertEqual(summary[0]["statistics"]["error_px"]["n"], 4)
+            self.assertAlmostEqual(summary[0]["statistics"]["error_px"]["mean"], 2.5)
+            self.assertGreater((root / "summary.png").stat().st_size, 1000)
 
 
 if __name__ == "__main__":
