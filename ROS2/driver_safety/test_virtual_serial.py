@@ -68,10 +68,13 @@ def main():
                         del buffer[:start]
                     if len(buffer) < 6:
                         break
-                    packet = bytes(buffer[:6]); del buffer[:6]
-                    if packet == b"\xfe\xfe\x01\x00\x01\x02":
+                    if bytes(buffer[:6]) == b"\xfe\xfe\x01\x00\x01\x02":
+                        del buffer[:6]
                         continue  # Existing startup stall-reset command.
-                    if (sum(packet[2:5]) & 255) == packet[5]:
+                    if len(buffer)<8:
+                        break
+                    packet = bytes(buffer[:8]); del buffer[:8]
+                    if (sum(packet[2:5]) & 255) == packet[5] and packet[6:]==b"\0\0":
                         received.append((time.monotonic(), packet))
 
     worker = threading.Thread(target=simulator, daemon=True)
@@ -146,7 +149,7 @@ def main():
         send(-.01, .2)
         assert all(p[2:5] == b"\x80\x80\x80" for _, p in received[begin:])
         report["checks"]["motion_can_be_disabled"] = True
-        report["checks"]["exact_six_byte_legacy_packets"] = True
+        report["checks"]["preserves_existing_eight_byte_motion_packets"] = True
         if len(sys.argv)>3:
             node.destroy_publisher(publisher)
             spin(.3)

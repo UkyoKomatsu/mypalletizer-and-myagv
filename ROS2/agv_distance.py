@@ -233,7 +233,7 @@ class OdometryDrive:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("snapshot", "inspect", "move", "cancel", "stop", "inhibit"))
+    parser.add_argument("command", choices=("snapshot", "inspect", "move", "cancel", "stop", "inhibit", "pulse"))
     parser.add_argument("--origin", required=True, help="Saved starting odometry JSON")
     parser.add_argument("--x-m", type=float, default=0.)
     parser.add_argument("--y-m", type=float, default=0.)
@@ -243,6 +243,10 @@ def main(argv=None):
     parser.add_argument("--cmd-topic", default="/cmd_vel")
     parser.add_argument("--odom-topic", default="/odom")
     parser.add_argument("--reason", default="Motion fault requires driver investigation")
+    parser.add_argument("--transport",choices=("onboard","direct"),default="onboard")
+    parser.add_argument("--pulse-ms",type=float,default=30.)
+    parser.add_argument("--direction",type=int,choices=(-1,1),default=-1)
+    parser.add_argument("--namespace",default="")
     args = parser.parse_args(argv)
     if (not all(math.isfinite(v) for v in [args.x_m, args.y_m, args.speed, args.max_distance, args.tolerance])
             or not 0 < args.speed <= .02 or not .0005 <= args.tolerance <= .003
@@ -257,6 +261,17 @@ def main(argv=None):
         print("AGV_RESULT " + json.dumps(dict(ok=False, error="Motion inhibited after a real motion fault",
                                              inhibit=json.loads(INHIBIT.read_text()))), flush=True)
         return 1
+    if args.transport=="onboard":
+        from agv_ros_client import call
+        try:
+            result=call(args)
+        except (Exception,KeyboardInterrupt) as exc:
+            result=dict(ok=False,error=str(exc) or type(exc).__name__)
+        if args.command in ("snapshot","inspect"):
+            result["motion_inhibited"]=INHIBIT.exists()
+        print("AGV_RESULT "+json.dumps(result),flush=True)
+        return 0 if result.get("ok") else 1
+    if args.command=="pulse":parser.error("Pulse mode requires onboard transport")
     if args.command == "cancel":
         pid_path = Path(args.origin + ".pid")
         if pid_path.exists():

@@ -93,7 +93,7 @@ def stage(source, destination):
     cpp = cpp[:start] + '''void MyAGV::writeSpeed(double movex, double movey, double rot)
 {
     const auto packet = angle_agv::command(movex, movey, rot);
-    static std::array<unsigned char, 6> previous = {{0,0,0,0,0,0}};
+    static std::array<unsigned char, 8> previous = {{0,0,0,0,0,0,0,0}};
     static auto sent = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
     // Changes, especially zero, are immediate; identical commands refresh at

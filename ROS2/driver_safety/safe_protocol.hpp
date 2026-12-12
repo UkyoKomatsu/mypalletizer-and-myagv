@@ -62,8 +62,10 @@ class LegacyParser {
   std::vector<unsigned char> buffer_;
 };
 
-inline std::array<unsigned char, 6> command(double x, double y, double w) {
-  std::array<unsigned char, 6> result = {{0xfe, 0xfe, 128, 128, 128, 128}};
+// Preserve this vehicle's known-working eight-byte write, including the two
+// trailing zero bytes. The SDK's six-byte format is not assumed interchangeable.
+inline std::array<unsigned char, 8> command(double x, double y, double w) {
+  std::array<unsigned char, 8> result = {{0xfe, 0xfe, 128, 128, 128, 128, 0, 0}};
   const double values[] = {x, y, w};
   unsigned sum=0;
   for (int i=0; i<3; ++i) {

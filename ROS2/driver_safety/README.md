@@ -27,8 +27,10 @@ Other changes:
   corrupt packets cannot block command processing.
 - Changed commands, including zero, are sent immediately. Identical commands
   refresh at 10 Hz rather than flooding the UART from the 100-Hz loop.
-- Legacy motion packets contain exactly six bytes, not six bytes plus two
-  trailing zeros.
+- Motion packets preserve the original driver's eight-byte write, including
+  two trailing zeros. Six-byte SDK framing is not assumed compatible. A first
+  six-byte build sent valid-looking data but produced no recorded movement;
+  the eight-byte form is the format previously used on this physical vehicle.
 - A 250-ms command watchdog runs on the vehicle, independently of Docker.
 - Missing telemetry for 300 ms and stall/overrun faults send zero.
 - Velocity subscription keeps only the latest message.

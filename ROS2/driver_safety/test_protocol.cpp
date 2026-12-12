@@ -4,7 +4,7 @@
 
 int main() {
     using namespace angle_agv;
-    assert(command(0., 0., 0.) == (std::array<unsigned char, 6>{{254,254,128,128,128,128}}));
+    assert(command(0., 0., 0.) == (std::array<unsigned char, 8>{{254,254,128,128,128,128,0,0}}));
     assert(command(-.01, 0., 0.)[2] == 127);
     assert(command(-.009, 0., 0.)[2] == 128);  // Explicit legacy quantization.
     assert(command(std::numeric_limits<double>::quiet_NaN(),0.,0.)[2] == 128);
