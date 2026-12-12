@@ -163,6 +163,25 @@ def main():
             assert result["stop_confirmed"] and not result["driver_after"]["allow_motion"]
             assert any(packet[2]==127 for _,packet in received[pulse_start:]), "No actual nonzero serial packet from local pulse controller"
             report["checks"]["local_pulse_controller_stops_and_disables"] = True
+        if len(sys.argv)>4:
+            gateway_log=report_path.with_suffix(".gateway.log").open("w")
+            gateway=subprocess.Popen([sys.executable,sys.argv[4],"--script",sys.argv[3],"--namespace",namespace],
+                                     stdout=gateway_log,stderr=subprocess.STDOUT)
+            try:
+                client_path=Path(sys.argv[4]).with_name("agv_distance.py")
+                client=subprocess.run([sys.executable,str(client_path),"pulse","--origin",
+                    "/tmp/lego-angle/virtual_gateway_%d/origin.json" % os.getpid(),
+                    "--namespace",namespace,"--pulse-ms","30"],capture_output=True,text=True,timeout=20.)
+                lines=[line[len("AGV_RESULT "):] for line in client.stdout.splitlines() if line.startswith("AGV_RESULT ")]
+                assert client.returncode==0 and lines, client.stderr+client.stdout
+                receipt=json.loads(lines[-1])
+                assert receipt["stop_confirmed"] and not receipt["driver_after"]["allow_motion"]
+                report["checks"]["ros_gateway_heartbeat_and_local_pulse"] = True
+            finally:
+                gateway.send_signal(signal.SIGINT)
+                try:gateway.wait(timeout=3.)
+                except subprocess.TimeoutExpired:gateway.kill();gateway.wait()
+                gateway_log.close()
         report["ok"] = True
     except BaseException as error:
         report.update(ok=False, error=str(error))
