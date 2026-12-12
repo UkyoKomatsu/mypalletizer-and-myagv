@@ -15,7 +15,9 @@ import sys
 import time
 
 
-INHIBIT = Path("/tmp/lego-angle/motion_inhibit.json")
+# Keep the fault in the bind-mounted checkout, so recreating Docker cannot
+# accidentally re-enable a controller that failed its physical motion test.
+INHIBIT = Path(__file__).resolve().parent / ".angle-runtime" / "motion_inhibit.json"
 
 
 def wrap(angle):
