@@ -224,7 +224,7 @@ def main():
     a=p.parse_args()
     if (not all(math.isfinite(v) for v in [a.x_m,a.y_m,a.speed,a.max_distance,a.tolerance,a.pulse_ms])
             or not 0<a.speed<=.01 or not .0005<=a.tolerance<=.003
-            or not 0<a.max_distance<=.35 or not 10<=a.pulse_ms<=50):
+            or not 0<a.max_distance<=.35 or not 10<=a.pulse_ms<=150):
         p.error("Invalid bounded-motion parameters")
     a.origin.parent.mkdir(parents=True,exist_ok=True)
     lock=(a.origin.parent/"local_motion.lock").open("w")
@@ -246,11 +246,17 @@ def main():
             result=dict(ok=True,origin=current,current=current,driver=info)
         elif a.command=="inspect":result=dict(ok=True,origin=current,current=current,driver=info)
         else:
+            deadline=time.monotonic()+5.
+            while drive.publisher.get_subscription_count()==0 and time.monotonic()<deadline:
+                drive.spin()
+            if drive.publisher.get_subscription_count()==0:
+                raise RuntimeError("Velocity command subscriber did not match")
             if drive.node.count_publishers(drive.prefix+"/cmd_vel")>1:raise RuntimeError("Other velocity publisher is active")
             if a.command=="pulse":
                 drive.enable(True)
+                result["driver_enabled"]=drive.driver_info()
                 pulse=drive.pulse(a.direction*.01,0.,a.pulse_ms/1000.)
-                result=dict(ok=True,origin=current,current=pulse["after"],pulse=pulse)
+                result.update(ok=True,origin=current,current=pulse["after"],pulse=pulse)
             elif a.command=="move":
                 origin=json.loads(a.origin.read_text())
                 result=dict(ok=True,**drive.move(origin,a.x_m,a.y_m))

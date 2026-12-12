@@ -150,6 +150,7 @@ def main():
         if len(sys.argv)>3:
             node.destroy_publisher(publisher)
             spin(.3)
+            pulse_start=len(received)
             pulse = subprocess.run([sys.executable, sys.argv[3], "pulse", "--origin",
                 "/tmp/angle_local_virtual_%d/origin.json" % os.getpid(), "--namespace", namespace,
                 "--pulse-ms", "30"], capture_output=True, text=True, timeout=15.)
@@ -157,6 +158,7 @@ def main():
             assert pulse.returncode==0 and lines, pulse.stderr+"\n"+pulse.stdout
             result=json.loads(lines[-1])
             assert result["stop_confirmed"] and not result["driver_after"]["allow_motion"]
+            assert any(packet[2]==127 for _,packet in received[pulse_start:]), "No actual nonzero serial packet from local pulse controller"
             report["checks"]["local_pulse_controller_stops_and_disables"] = True
         report["ok"] = True
     except BaseException as error:
