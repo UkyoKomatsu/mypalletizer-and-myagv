@@ -147,6 +147,17 @@ def main():
         assert all(p[2:5] == b"\x80\x80\x80" for _, p in received[begin:])
         report["checks"]["motion_can_be_disabled"] = True
         report["checks"]["exact_six_byte_legacy_packets"] = True
+        if len(sys.argv)>3:
+            node.destroy_publisher(publisher)
+            spin(.3)
+            pulse = subprocess.run([sys.executable, sys.argv[3], "pulse", "--origin",
+                "/tmp/angle_local_virtual_%d/origin.json" % os.getpid(), "--namespace", namespace,
+                "--pulse-ms", "30"], capture_output=True, text=True, timeout=15.)
+            lines=[line[len("AGV_RESULT "):] for line in pulse.stdout.splitlines() if line.startswith("AGV_RESULT ")]
+            assert pulse.returncode==0 and lines, pulse.stderr+"\n"+pulse.stdout
+            result=json.loads(lines[-1])
+            assert result["stop_confirmed"] and not result["driver_after"]["allow_motion"]
+            report["checks"]["local_pulse_controller_stops_and_disables"] = True
         report["ok"] = True
     except BaseException as error:
         report.update(ok=False, error=str(error))
