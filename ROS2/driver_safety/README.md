@@ -1,5 +1,14 @@
 # Legacy myAGV driver investigation
 
+2026-12-12 status: the separate build passed virtual-serial tests in Docker and
+on the vehicle's ARM computer. On ARM, the observed zero-command latency with
+telemetry absent was about 5.3 ms and the command watchdog about 208 ms. These
+are virtual-serial timings, not physical braking measurements. The runtime was
+switched while stationary and verified with `allow_motion=false`; odometry did
+not change across that switch. Original source hashes were verified unchanged.
+No additional floor travel was performed. The command-to-speed calibration and
+actual stopping distance remain unverified, so experiment motion is inhibited.
+
 This is a separate, motion-disabled build of the **observed 27-byte legacy**
 driver. It does not patch the original source or replace its installed binary.
 `stage_driver.py` checks the input format and records SHA-256 hashes before
