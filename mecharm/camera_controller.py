@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic
 
 import cv2
@@ -25,6 +25,7 @@ class Target:
     edge_rays: np.ndarray
     contour: np.ndarray | None = None
     thickness_mm: float | None = None
+    measured_size_mm: tuple[float, float] | None = None
 
 
 def object_depth_m(frame, contour, u, v):
@@ -127,7 +128,7 @@ class CameraController:
                 return target, True
         return None, bool(candidates)
 
-    def locate(self, *, refine=None, stability_mm=8., sample_count=3, combine=None):
+    def locate(self, *, refine=None, stability_mm=8., sample_count=3, combine=None, on_frame=None):
         for _ in range(8):
             self.pipeline.wait_for_frames(1500)
 
@@ -146,6 +147,8 @@ class CameraController:
             target, color_match = self.detect(np.asanyarray(color.get_data()), depth)
             saw_color_match |= color_match
             if target is None:
+                if on_frame is not None:
+                    on_frame(color, depth, None, "no_target_or_depth")
                 observations.clear()
                 continue
             saw_depth = True
@@ -153,9 +156,15 @@ class CameraController:
                 try:
                     target = refine(target, depth)
                 except ValueError as error:
+                    if hasattr(error, "measured_size_mm"):
+                        target = replace(target, measured_size_mm=error.measured_size_mm)
+                    if on_frame is not None:
+                        on_frame(color, depth, target, str(error))
                     refinement_error = error
                     observations.clear()
                     continue
+            if on_frame is not None:
+                on_frame(color, depth, target, None)
             if any(np.linalg.norm(target.camera_mm - other.camera_mm) > stability_mm for other in observations):
                 observations.clear()
             observations.append(target)

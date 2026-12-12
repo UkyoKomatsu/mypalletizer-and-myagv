@@ -923,7 +923,7 @@ class ArmController:
         self.set_gripper(opening=False)
         self.lift_and_stow(plan, bias)
 
-    def pick_centered(self, plan, search_seed, floor):
+    def pick_centered(self, plan, search_seed, floor, *, lift_and_stow=True):
         expected = plan.approach_pose
         goal_tip = self.gripper_tip(plan.grasp_pose)
         print("サーチで求めた LEGO 中央の真上へ 1 回の指令で移動します", flush=True)
@@ -964,7 +964,11 @@ class ArmController:
                 or abs(error[2]) > XYZ_TOLERANCE_MM or angle > RPY_TOLERANCE_DEG):
             raise ArmError("LEGO 中央の把持許容範囲に収まりません")
         self.set_gripper(opening=False)
-        self.lift_and_stow(plan)
+        if lift_and_stow:
+            self.lift_and_stow(plan)
+        return dict(tip_mm=contact.tolist(), target_tip_mm=goal_tip.tolist(),
+                    target_error_mm=error.tolist(), orientation_error_deg=float(angle),
+                    gripper_value=self.client.get_gripper_value(config.GRIPPER_TYPE))
 
     def stop(self):
         self.client.stop()

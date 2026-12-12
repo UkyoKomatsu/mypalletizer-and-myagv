@@ -1,0 +1,655 @@
+"""Constant-range angle experiments: Windows RGB-D/arm + ROS 2 Docker AGV.
+
+No movement without `run --execute` or `agv-test --execute`. `geometry`,
+`reference` and `preflight` are read-only with respect to the robots.
+"""
+
+import argparse
+from dataclasses import asdict
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+import numpy as np
+
+import config
+from angle_geometry import base_transform, camera_orbit, orbit_offset, transport_pose
+
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def serializable(value):
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, Path):
+        return str(value)
+    raise TypeError(type(value).__name__)
+
+
+def write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(data, default=serializable, ensure_ascii=False,
+                                   indent=2, allow_nan=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+class DockerAgv:
+    def __init__(self, args, run_id):
+        self.args = args
+        self.origin = "/tmp/lego-angle/" + run_id + "/origin.json"
+
+    def call(self, command, x=0., y=0.):
+        # No shell interpolation of user-supplied values. Source only fixed paths.
+        script = ('source /opt/ros/galactic/setup.bash; '
+                  'if [ -f /root/colcon_ws/install/setup.bash ]; then '
+                  'source /root/colcon_ws/install/setup.bash; fi; '
+                  'exec python3 "$@"')
+        cmd = ["docker", "exec", self.args.container, "bash", "-lc", script, "angle-agv",
+               self.args.docker_repo + "/ROS2/agv_distance.py", command,
+               "--origin", self.origin, "--x-m", str(x), "--y-m", str(y),
+               "--speed", str(self.args.agv_speed)]
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, encoding="utf-8", errors="replace")
+        try:
+            stdout, stderr = process.communicate(timeout=180)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            # Killing docker exec alone need not kill the controller in the container.
+            subprocess.run(["docker", "exec", self.args.container, "python3",
+                            self.args.docker_repo + "/ROS2/agv_distance.py", "cancel",
+                            "--origin", self.origin], timeout=8, check=False)
+            process.kill()
+            process.communicate()
+            raise
+        lines = [line[len("AGV_RESULT "):] for line in stdout.splitlines()
+                 if line.startswith("AGV_RESULT ")]
+        if not lines:
+            raise RuntimeError("Docker ROS controller failed: " + (stderr or stdout)[-2000:])
+        result = json.loads(lines[-1])
+        if not result.get("ok") or process.returncode:
+            raise RuntimeError("myAGV stopped: " + json.dumps(result, ensure_ascii=False))
+        return result
+
+
+def hardware():
+    from arm_controller import ArmController, rotation_from_rpy, rpy_from_rotation
+    from camera_controller import CameraController
+    from lego_hover import GravitySensor, stable_pose
+    return ArmController, rotation_from_rpy, rpy_from_rotation, CameraController, GravitySensor, stable_pose
+
+
+def flange_pose(camera_pose, mount, rpy_from_rotation):
+    flange = camera_pose @ np.linalg.inv(mount)
+    return np.r_[flange[:3, 3], rpy_from_rotation(flange[:3, :3])]
+
+
+def pose_matrix(pose, rotation_from_rpy):
+    result = np.eye(4)
+    result[:3, :3] = rotation_from_rpy(pose[3:])
+    result[:3, 3] = pose[:3]
+    return result
+
+
+class FrameRecorder:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.count, self.last = 0, None
+
+    def on_profile(self, profile):
+        import pyrealsense2 as rs
+        device = profile.get_device()
+        metadata = dict(device={}, sensors=[], streams=[])
+        for info in (rs.camera_info.name, rs.camera_info.serial_number,
+                     rs.camera_info.firmware_version, rs.camera_info.usb_type_descriptor):
+            if device.supports(info):
+                metadata["device"][str(info)] = device.get_info(info)
+        for sensor in device.query_sensors():
+            options = {}
+            for option in sensor.get_supported_options():
+                try:
+                    value = sensor.get_option(option)
+                    if math.isfinite(value):
+                        options[str(option)] = value
+                except RuntimeError:
+                    pass
+            metadata["sensors"].append(dict(options=options))
+        for stream in profile.get_streams():
+            metadata["streams"].append(str(stream))
+        color = profile.get_stream(rs.stream.color)
+        depth = profile.get_stream(rs.stream.depth)
+        extrinsics = depth.get_extrinsics_to(color)
+        metadata["depth_to_color"] = dict(rotation=extrinsics.rotation, translation_m=extrinsics.translation)
+        write_json(self.directory / "camera_profile.json", metadata)
+
+    def __call__(self, color, depth, target, error):
+        import cv2
+        import pyrealsense2 as rs
+        self.count += 1
+        stem = "frame_%04d" % self.count
+        image = np.asanyarray(color.get_data())
+        if not cv2.imwrite(str(self.directory / (stem + "_rgb.png")), image):
+            raise OSError("Could not save RGB frame")
+        if not cv2.imwrite(str(self.directory / (stem + "_depth.png")), np.asanyarray(depth.get_data())):
+            raise OSError("Could not save depth frame")
+        intr = depth.profile.as_video_stream_profile().get_intrinsics()
+        data = dict(frame=stem, color_timestamp_ms=color.get_timestamp(),
+                    depth_timestamp_ms=depth.get_timestamp(), depth_units_m=depth.get_units(),
+                    intrinsics=dict(width=intr.width, height=intr.height, fx=intr.fx, fy=intr.fy,
+                                    ppx=intr.ppx, ppy=intr.ppy, model=str(intr.model), coeffs=intr.coeffs),
+                    error=error, target=None if target is None else asdict(target))
+        data["frame_metadata"] = {}
+        for name in ("actual_exposure", "gain_level", "auto_exposure", "white_balance", "frame_counter"):
+            option = getattr(rs.frame_metadata_value, name, None)
+            if option is not None and color.supports_frame_metadata(option):
+                data["frame_metadata"][name] = color.get_frame_metadata(option)
+        write_json(self.directory / (stem + ".json"), data)
+        self.last = data
+
+
+def edge_measurement(image, color):
+    """Visible colour outline's screen-upper rectangle edge, not a 3D top plane.
+
+    Uses colour only: the object may be closer than the depth camera's range.
+    Full outline touching the image border is rejected. Occlusion still needs
+    review of the saved overlay; this is not an independent centre truth.
+    """
+    import cv2
+    from camera_controller import HSV_RANGES
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    mask = np.zeros(image.shape[:2], np.uint8)
+    for low, high in HSV_RANGES[color]:
+        mask |= cv2.inRange(hsv, low, high)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        raise ValueError("No visible LEGO colour contour in the grasp image")
+    contour = max(contours, key=cv2.contourArea)
+    x, y, w, h = cv2.boundingRect(contour)
+    if cv2.contourArea(contour) < 200 or min(x, y, image.shape[1]-x-w, image.shape[0]-y-h) < 3:
+        raise ValueError("Grasp outline is too small or clipped by the image border")
+    rectangle = cv2.minAreaRect(contour)
+    corners = cv2.boxPoints(rectangle)
+    pairs = [(corners[i], corners[(i+1) % 4]) for i in range(4)]
+    a, b = min(pairs, key=lambda pair: float((pair[0][1]+pair[1][1])/2))
+    if a[0] > b[0]:
+        a, b = b, a
+    angle = math.degrees(math.atan2(float(b[1]-a[1]), float(b[0]-a[0])))
+    centre = (a+b)/2
+    cv2.polylines(image, [np.rint(corners).astype(np.int32)], True, (0, 255, 0), 2)
+    cv2.line(image, tuple(np.rint(a).astype(int)), tuple(np.rint(b).astype(int)), (0, 0, 255), 3)
+    cv2.circle(image, tuple(np.rint(centre).astype(int)), 4, (255, 0, 0), -1)
+    return dict(midpoint_px=centre.tolist(), edge_angle_deg=angle,
+                edge_length_px=float(np.linalg.norm(b-a)),
+                short_px=float(min(rectangle[1])), long_px=float(max(rectangle[1])),
+                contour_area_px2=float(cv2.contourArea(contour)),
+                edge_definition="screen_upper_edge_of_visible_colour_min_area_rectangle",
+                requires_visual_review=True)
+
+
+def capture_grasp(args, directory):
+    import cv2
+    import pyrealsense2 as rs
+    pipeline, streams = rs.pipeline(), rs.config()
+    streams.enable_stream(rs.stream.color, config.IMAGE_WIDTH, config.IMAGE_HEIGHT, rs.format.bgr8, 30)
+    pipeline.start(streams)
+    try:
+        frames = None
+        for _ in range(12):
+            frames = pipeline.wait_for_frames(5000)
+        image = np.asanyarray(frames.get_color_frame().get_data()).copy()
+        if not cv2.imwrite(str(directory / "grasp_rgb.png"), image):
+            raise OSError("Could not save grasp image")
+        result = edge_measurement(image, args.color)
+        if not cv2.imwrite(str(directory / "grasp_overlay.png"), image):
+            raise OSError("Could not save grasp overlay")
+        return result
+    finally:
+        pipeline.stop()
+
+
+def aggregate(directory):
+    """Keep failures in denominators; a baseline is never silently selected."""
+    import csv
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    directory = Path(directory)
+    baseline_path = directory / "baseline.json"
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.exists() else None
+    rows = []
+    for path in sorted(directory.glob("trial_*/result.json")):
+        trial = json.loads(path.read_text(encoding="utf-8"))
+        row = dict(trial=trial["trial"], angle_deg=trial["angle_deg"], status=trial["status"],
+                   elapsed_s=trial.get("elapsed_s"), dx_px=None, dy_px=None, error_px=None,
+                   short_mm=None, long_mm=None, measured_angle_deg=trial.get("measured_angle_deg"),
+                   measured_range_mm=trial.get("measured_range_mm"), edge_angle_delta_deg=None,
+                   edge_length_px=None, short_px=None, long_px=None, tip_target_error_mm=None)
+        measurement = trial.get("grasp_image")
+        if baseline and measurement:
+            dx, dy = np.asarray(measurement["midpoint_px"])-baseline["midpoint_px"]
+            row.update(dx_px=float(dx), dy_px=float(dy), error_px=float(math.hypot(dx, dy)))
+            delta = measurement["edge_angle_deg"]-baseline["edge_angle_deg"]
+            row["edge_angle_delta_deg"] = (delta+90.) % 180. - 90.
+        if measurement:
+            for key in ("edge_length_px", "short_px", "long_px"):
+                row[key] = measurement[key]
+        if trial.get("grasp_motion", {}).get("target_error_mm"):
+            row["tip_target_error_mm"] = float(np.linalg.norm(trial["grasp_motion"]["target_error_mm"]))
+        target = (trial.get("survey_last_frame") or {}).get("target") or {}
+        if target.get("measured_size_mm"):
+            row["short_mm"], row["long_mm"] = target["measured_size_mm"]
+        rows.append(row)
+    columns = ["trial", "angle_deg", "status", "elapsed_s", "dx_px", "dy_px", "error_px", "short_mm", "long_mm",
+               "measured_angle_deg", "measured_range_mm", "edge_angle_delta_deg", "edge_length_px", "short_px", "long_px",
+               "tip_target_error_mm"]
+    with (directory / "trials.csv").open("w", encoding="utf-8-sig", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+    angles = sorted({r["angle_deg"] for r in rows})
+    summary = []
+    for angle in angles:
+        group = [r for r in rows if r["angle_deg"] == angle]
+        entry = dict(angle_deg=angle, attempts=len(group),
+                     grasp_motion_completed=sum(r["status"] in ("grasped", "grasped_image_unmeasurable") for r in group),
+                     image_measured=sum(r["status"] == "grasped" for r in group), statistics={})
+        for key in columns[3:]:
+            values = [r[key] for r in group if r[key] is not None]
+            entry["statistics"][key] = dict(n=len(values), mean=float(np.mean(values)) if values else None,
+                                             sd=float(np.std(values, ddof=1)) if len(values)>1 else None)
+        summary.append(entry)
+    write_json(directory / "summary.json", summary)
+    figure, axes = plt.subplots(2, 3, figsize=(12, 7))
+    for axis, key, label in zip(axes.flat, ["dx_px", "dy_px", "error_px", "short_mm", "long_mm", "elapsed_s"],
+                                ["Edge midpoint X shift (px)", "Edge midpoint Y shift (px)",
+                                 "Edge midpoint displacement (px)", "Survey short side (mm)",
+                                 "Survey long side (mm)", "Trial time, excluding manual reset (s)"]):
+        for entry in summary:
+            stat = entry["statistics"][key]
+            if stat["n"]:
+                axis.errorbar(entry["angle_deg"], stat["mean"], yerr=stat["sd"] or 0., fmt="o", capsize=4)
+        axis.set(xlabel="Requested viewing angle (deg)", ylabel=label)
+        axis.grid(alpha=.3)
+    figure.suptitle("Mean and sample SD; image shifts require a manually accepted 0-deg baseline")
+    figure.tight_layout()
+    figure.savefig(directory / "summary.png", dpi=150)
+    plt.close(figure)
+
+
+def make_reference(args):
+    from lego_hover import align_vectors, corrected_camera_rotation
+    Arm, rotation, rpy, Camera, Gravity, stable = hardware()
+    from arm_controller import rigid_transform
+    agv = DockerAgv(args, uuid.uuid4().hex)
+    agv_state = agv.call("snapshot")
+    with Arm("plan") as arm:
+        arm.check_ready()
+        pose = stable(arm)
+        mount = rigid_transform(config.CAMERA_TO_FLANGE, "CAMERA_TO_FLANGE").copy()
+        camera = Camera(args.color, args.shape)
+        recorder = FrameRecorder(args.output / "reference_frames")
+        with camera:
+            recorder.on_profile(camera.pipeline.get_active_profile())
+            with Gravity(camera.pipeline.get_active_profile()) as sensor:
+                gravity = sensor.down_in_camera()
+                target = camera.locate(on_frame=recorder)
+        if np.linalg.norm(stable(arm)-pose) > .5:
+            raise RuntimeError("Arm moved while acquiring the reference")
+        nominal = rotation(pose[3:]) @ mount[:3, :3]
+        corrected = corrected_camera_rotation(nominal, gravity)
+        mount[:3, :3] = rotation(pose[3:]).T @ corrected
+        actual_camera = pose_matrix(pose, rotation) @ mount
+        target_point = actual_camera[:3, :3] @ target.camera_mm + actual_camera[:3, 3]
+        zero = actual_camera.copy()
+        zero[:3, :3] = align_vectors(corrected[:, 2], np.array([0., 0., -1.])) @ corrected
+        zero[:3, 3] = target_point + np.array([0., 0., args.distance_mm])
+        zero_pose = flange_pose(zero, mount, rpy)
+        arm.solve(zero_pose, np.asarray(arm.client.get_angles()), "0-degree reference camera pose")
+        reference = dict(distance_mm=args.distance_mm, zero_camera=zero, mount=mount,
+                         zero_flange_pose=zero_pose, setup_pose=pose, setup_target_camera_mm=target.camera_mm,
+                         setup_gravity=gravity, color=args.color, shape=args.shape,
+                         agv_origin=agv_state["origin"], agv_origin_file=agv.origin,
+                         note="Setup target aims the orbit only; trial grasp targets come from the angled survey.")
+        after_agv = agv.call("inspect")
+        change = base_transform(agv_state["origin"], after_agv["current"], 0., [0., 0., 0.])
+        if np.linalg.norm(change[:3, 3]) > 1. or abs(after_agv["current"]["yaw"]-agv_state["origin"]["yaw"]) > math.radians(.1):
+            raise RuntimeError("AGV moved while registering the reference")
+        write_json(args.reference, reference)
+        print("Reference saved without moving robots:", args.reference, flush=True)
+
+
+def read_reference(args):
+    reference = json.loads(args.reference.read_text(encoding="utf-8"))
+    if (not math.isclose(reference["distance_mm"], args.distance_mm)
+            or reference["color"] != args.color or reference["shape"] != args.shape):
+        raise ValueError("Reference distance, colour or shape differs from this run")
+    for key in ("zero_camera", "mount"):
+        matrix = np.asarray(reference[key], dtype=float)
+        if matrix.shape != (4, 4) or not np.isfinite(matrix).all():
+            raise ValueError("Invalid reference matrix: " + key)
+        if not np.allclose(matrix[:3, :3].T @ matrix[:3, :3], np.eye(3), atol=1e-4):
+            raise ValueError("Invalid reference rotation: " + key)
+    return reference
+
+
+def check_camera_available():
+    import pyrealsense2 as rs
+    pipeline, streams = rs.pipeline(), rs.config()
+    streams.enable_stream(rs.stream.color, config.IMAGE_WIDTH, config.IMAGE_HEIGHT, rs.format.bgr8, 30)
+    streams.enable_stream(rs.stream.depth, config.IMAGE_WIDTH, config.IMAGE_HEIGHT, rs.format.z16, 30)
+    profile = pipeline.start(streams)
+    try:
+        frames = pipeline.wait_for_frames(10000)
+        if not frames.get_color_frame() or not frames.get_depth_frame():
+            raise RuntimeError("RGB and depth did not both arrive")
+        return dict(name=profile.get_device().get_info(rs.camera_info.name),
+                    serial=profile.get_device().get_info(rs.camera_info.serial_number))
+    finally:
+        pipeline.stop()
+
+
+def preflight(args):
+    report = dict(camera=None, agv=None, arm=None, errors=[])
+    try:
+        report["camera"] = check_camera_available()
+    except Exception as exc:
+        report["errors"].append("Camera: " + str(exc))
+    try:
+        report["agv"] = DockerAgv(args, uuid.uuid4().hex).call("snapshot")
+    except Exception as exc:
+        report["errors"].append("Docker ROS: " + str(exc))
+    try:
+        Arm, rotation, rpy, _, _, stable = hardware()
+        with Arm("plan") as arm:
+            arm.check_ready()
+            report["arm"] = dict(pose=stable(arm), angles=arm.client.get_angles())
+            if args.reference.exists():
+                reference = read_reference(args)
+                report["search_plans"] = []
+                seed = np.asarray(report["arm"]["angles"])
+                for angle in args.angles:
+                    retreat, _ = orbit_offset(args.distance_mm, angle)
+                    transform = np.eye(4)
+                    # Confirmed mounting: arm +X = AGV forward; retreat = -X.
+                    transform[0, 3] = -retreat
+                    camera = camera_orbit(reference["zero_camera"], args.distance_mm, angle,
+                                          (-1., 0.), 0., transform)
+                    pose = flange_pose(camera, np.asarray(reference["mount"]), rpy)
+                    seed = arm.solve(pose, seed, "Viewing angle %g" % angle)
+                    report["search_plans"].append(dict(angle_deg=angle, pose=pose, angles=seed))
+            else:
+                report["errors"].append("No reference yet: run reference with LEGO visible")
+    except Exception as exc:
+        report["errors"].append("Arm/reference: " + str(exc))
+    write_json(args.output / "preflight.json", report)
+    print(json.dumps(report, default=serializable, ensure_ascii=False, indent=2), flush=True)
+    return 1 if report["errors"] else 0
+
+
+def mounting_transform(args, origin, current):
+    # Mount position is needed for yaw-induced lever motion. Do not invent it.
+    yaw_difference = math.atan2(math.sin(current["yaw"]-origin["yaw"]), math.cos(current["yaw"]-origin["yaw"]))
+    if args.arm_origin_agv_mm is None:
+        if abs(yaw_difference) > math.radians(.1):
+            raise RuntimeError("AGV yaw changed >0.1 deg; measure --arm-origin-agv-mm before proceeding")
+        mount = [0., 0., 0.]
+    else:
+        mount = args.arm_origin_agv_mm
+    return base_transform(origin, current, 0., mount)
+
+
+def trial(args, reference, drive, directory, index, angle, *, baseline_registration=False):
+    from arm_controller import finite_vector, orientation_error
+    from center_grasp import survey_center, plan_center
+    from lego_hover import angle_between
+    from main import arm_motion
+    Arm, rotation, rpy, _, _, stable = hardware()
+    retreat, dz = orbit_offset(args.distance_mm, angle)
+    result = dict(trial=index, angle_deg=angle, status="started", retreat_mm=retreat,
+                  camera_height_change_mm=dz, arm_origin_agv_mm=args.arm_origin_agv_mm,
+                  mounting_origin_unmeasured=args.arm_origin_agv_mm is None,
+                  origin_file=drive.origin, is_baseline=baseline_registration)
+    started = time.monotonic()
+    zero_pose = np.asarray(reference["zero_flange_pose"])
+    recorder = FrameRecorder(directory / "survey")
+    try:
+        with Arm("execute") as arm, arm_motion(arm):
+            arm.check_ready()
+            departure = drive.call("inspect")
+            departure["origin"] = reference["agv_origin"]
+            initial_transform = mounting_transform(args, departure["origin"], departure["current"])
+            if np.linalg.norm(initial_transform[:3, 3]) > 3.:
+                raise RuntimeError("AGV is not at the registered reference origin; re-register the reference")
+            arm.set_gripper(opening=True)
+            # Move to the common zero-view posture BEFORE moving the mobile base.
+            arm.check_linear_path(zero_pose, "Common reference search")
+            floor = min(arm.gripper_tip(stable(arm))[2], arm.gripper_tip(zero_pose)[2]) - 5.
+            arm.measured_linear(zero_pose, zero_pose, floor, "Common reference search")
+            expected_transform = np.eye(4)
+            expected_transform[0, 3] = -retreat
+            expected_camera = camera_orbit(reference["zero_camera"], args.distance_mm, angle,
+                                           (-1., 0.), 0., expected_transform)
+            arm.solve(flange_pose(expected_camera, np.asarray(reference["mount"]), rpy),
+                      np.asarray(arm.client.get_angles()), "Angled camera endpoint before AGV motion")
+            result["agv_origin"] = departure["origin"]
+            write_json(directory / "result.json", result)
+            away = drive.call("move", -retreat/1000., 0.)
+            result["agv_away"] = away
+            write_json(directory / "result.json", result)
+            current_to_origin = mounting_transform(args, departure["origin"], away["current"])
+            wanted_camera = camera_orbit(reference["zero_camera"], args.distance_mm, angle,
+                                         (-1., 0.), 0., current_to_origin)
+            capture_pose = flange_pose(wanted_camera, np.asarray(reference["mount"]), rpy)
+            arm.check_linear_path(capture_pose, "Angled camera search")
+            floor = min(arm.gripper_tip(zero_pose)[2], arm.gripper_tip(capture_pose)[2]) - 5.
+            arm.measured_linear(capture_pose, capture_pose, floor, "Angled camera search")
+            seed = finite_vector(arm.client.get_angles(), 6)
+            if seed is None:
+                raise RuntimeError("Cannot read angled search joint angles")
+            arm.poses["SEARCH_ANGLES"] = seed
+            _, _, _, Camera, Gravity, _ = hardware()
+            camera = Camera(args.color, args.shape)
+            # Verify angle on a stopped IMU; never level the experimental tilt away.
+            with camera:
+                with Gravity(camera.pipeline.get_active_profile()) as sensor:
+                    gravity = sensor.down_in_camera()
+                    actual_angle = angle_between([0., 0., 1.], gravity)
+            result["measured_angle_deg"] = actual_angle
+            result["gravity_camera"] = gravity
+            if abs(actual_angle-angle) > args.angle_tolerance_deg:
+                raise RuntimeError("Measured camera angle differs from requested angle")
+            _, grasp_away, floor_away, safe_depth = survey_center(camera, arm, seed, on_frame=recorder)
+            result["survey_last_frame"] = recorder.last
+            measured_range = np.linalg.norm(recorder.last["target"]["camera_mm"])
+            result["measured_range_mm"] = float(measured_range)
+            if abs(measured_range-args.distance_mm) > args.range_tolerance_mm:
+                raise RuntimeError("Measured LEGO range differs from the fixed-range condition")
+            # Read AGV again after the survey. No motion is allowed during capture.
+            capture_odom = drive.call("inspect")
+            result["agv_capture"] = capture_odom
+            capture_transform = mounting_transform(args, departure["origin"], capture_odom["current"])
+            if (np.linalg.norm(capture_transform[:3, 3]-current_to_origin[:3, 3]) > 1.
+                    or abs(capture_transform[0, 0]-current_to_origin[0, 0]) > 1e-4):
+                raise RuntimeError("AGV moved while capturing the survey")
+            # Camera and tool retract to the common posture while still away.
+            arm.check_linear_path(zero_pose, "Restore arm before AGV return")
+            arm.measured_linear(zero_pose, zero_pose, floor, "Restore arm before AGV return")
+            # The original origin file must remain unchanged for this return.
+            drive.origin = result["origin_file"]
+            returned = drive.call("move", 0., 0.)
+            result["agv_return"] = returned
+            write_json(directory / "result.json", result)
+            returned_to_origin = mounting_transform(args, departure["origin"], returned["current"])
+            capture_to_return = np.linalg.inv(returned_to_origin) @ capture_transform
+            grasp = transport_pose(grasp_away, capture_to_return, rotation, rpy)
+            floor_return = floor_away + capture_to_return[2, 3]
+            home_seed = finite_vector(arm.client.get_angles(), 6)
+            if home_seed is None:
+                raise RuntimeError("Cannot read returned search joint angles")
+            arm.poses["SEARCH_ANGLES"] = home_seed
+            plan = plan_center(arm, stable(arm), grasp, safe_depth, home_seed, False)
+            result.update(grasp_away=grasp_away, grasp_after_return=grasp,
+                          plan=asdict(plan), capture_to_return=capture_to_return)
+            write_json(directory / "result.json", result)
+            result["grasp_motion"] = arm.pick_centered(plan, home_seed, floor_return, lift_and_stow=False)
+            result["status"] = "grasped_image_unmeasurable"
+            try:
+                result["grasp_image"] = capture_grasp(args, directory)
+                result["status"] = "grasped"
+            except Exception as exc:
+                result["image_error"] = str(exc)
+            result["holding_success"] = None  # No lift; cannot assert retention.
+            result["elapsed_s"] = time.monotonic()-started
+            write_json(directory / "result.json", result)
+            aggregate(args.output)
+            if baseline_registration and result.get("grasp_image"):
+                import cv2
+                overlay = cv2.imread(str(directory / "grasp_overlay.png"))
+                cv2.imshow("0-degree grasp baseline: inspect before accepting", overlay)
+                cv2.waitKey(1)
+                answer = input("中央把持と赤い上辺を確認できた場合だけ baseline と入力: ").strip()
+                cv2.destroyAllWindows()
+                if answer == "baseline":
+                    write_json(args.output / "baseline.json", result["grasp_image"])
+                    result["baseline_registration"] = True
+                    write_json(directory / "result.json", result)
+                    aggregate(args.output)
+                else:
+                    raise RuntimeError("Baseline was not accepted; robots remain stopped")
+            elif baseline_registration:
+                raise RuntimeError("Baseline image was not measurable; robots remain stopped")
+            input("把持状態の記録が完了しました。手を離してEnterを押すと爪を開きます: ")
+            arm.set_gripper(opening=True)
+    except (Exception, KeyboardInterrupt) as exc:
+        result["status"] = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
+        result["error"] = str(exc) or type(exc).__name__
+        result["elapsed_s"] = time.monotonic()-started
+        result["survey_last_frame"] = recorder.last
+        write_json(directory / "result.json", result)
+        aggregate(args.output)
+        # Do not drive home blindly after a camera/arm/odometry failure.
+        raise
+    return result
+
+
+def run(args):
+    if not args.execute:
+        print("No motion: add --execute only after reference and preflight are valid")
+        return preflight(args)
+    reference = read_reference(args)
+    # Check streams, odometry and every requested endpoint before any motion.
+    if preflight(args):
+        raise RuntimeError("Preflight failed; no robot motion was started")
+    if args.baseline:
+        write_json(args.output / "baseline.json", json.loads(args.baseline.read_text(encoding="utf-8")))
+    write_json(args.output / "experiment.json", dict(arguments=vars(args),
+               reference=reference, config={k: v for k, v in vars(config).items() if k.isupper()},
+               revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(),
+               time_utc=datetime.now(timezone.utc).isoformat(),
+               definition="One stopped 7-frame survey; no post-approach image correction; no lift/stow"))
+    if not args.baseline:
+        directory = args.output / "baseline_capture"
+        if directory.exists():
+            raise ValueError("Baseline directory already exists; use a new --output")
+        directory.mkdir()
+        input("0°の基準画像を別試行で登録します。LEGOを置き、手を離してEnter: ")
+        drive = DockerAgv(args, uuid.uuid4().hex)
+        drive.origin = reference["agv_origin_file"]
+        trial(args, reference, drive, directory, 0, 0., baseline_registration=True)
+    index = 0
+    for angle in args.angles:
+        for repetition in range(args.trials):
+            index += 1
+            directory = args.output / ("trial_%03d" % index)
+            if directory.exists():
+                raise ValueError("Trial directory already exists; use a new --output")
+            directory.mkdir(parents=True)
+            input("LEGOを同じ目印付近へ置き、手を離してください。角度%g°、%d/%d回目。Enterで開始: "
+                  % (angle, repetition+1, args.trials))
+            drive = DockerAgv(args, uuid.uuid4().hex)
+            drive.origin = reference["agv_origin_file"]
+            trial(args, reference, drive, directory, index, angle)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("geometry", "reference", "preflight", "run", "agv-test", "aggregate"))
+    parser.add_argument("--distance-mm", type=float, default=300.)
+    parser.add_argument("--angles", type=float, nargs="+", default=[0., 5., 30.])
+    parser.add_argument("--trials", type=int, default=5)
+    parser.add_argument("--color", choices=config.TARGET_COLORS, default=config.TARGET_COLOR)
+    parser.add_argument("--shape", choices=config.TARGET_SHAPES, default=config.TARGET_SHAPE)
+    parser.add_argument("--grasp-depth-mm", type=float, default=8.)
+    parser.add_argument("--agv-speed", type=float, default=.01)
+    parser.add_argument("--angle-tolerance-deg", type=float, default=2.)
+    parser.add_argument("--range-tolerance-mm", type=float, default=10.)
+    parser.add_argument("--container", default="ros2_galactic")
+    parser.add_argument("--docker-repo", default="/root/git/mypalletizer-and-myagv")
+    parser.add_argument("--arm-origin-agv-mm", nargs=3, type=float)
+    parser.add_argument("--reference", type=Path, default=Path("angle_reference.json"))
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--output", type=Path, default=Path("angle_runs") / datetime.now().strftime("%Y%m%d_%H%M%S"))
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--test-distance-mm", type=float, default=20.)
+    args = parser.parse_args(argv)
+    try:
+        for angle in args.angles:
+            orbit_offset(args.distance_mm, angle)
+        if (not 1 <= args.trials <= 100 or not math.isfinite(args.grasp_depth_mm) or args.grasp_depth_mm <= 0
+                or not math.isfinite(args.agv_speed) or not 0 < args.agv_speed <= .02
+                or not math.isfinite(args.angle_tolerance_deg) or not 0 < args.angle_tolerance_deg <= 3
+                or not math.isfinite(args.range_tolerance_mm) or not 0 < args.range_tolerance_mm <= 20
+                or (args.arm_origin_agv_mm is not None and not np.isfinite(args.arm_origin_agv_mm).all())):
+            raise ValueError("Invalid trial count, depth, AGV speed or angle tolerance")
+        config.GRASP_TIP_DEPTH_MM = args.grasp_depth_mm
+        args.output = args.output.resolve()
+        args.output.mkdir(parents=True, exist_ok=True)
+        if args.command == "geometry":
+            data = [dict(angle_deg=a, retreat_mm=orbit_offset(args.distance_mm, a)[0],
+                         camera_height_change_mm=orbit_offset(args.distance_mm, a)[1],
+                         height_above_target_mm=args.distance_mm*math.cos(math.radians(a))) for a in args.angles]
+            write_json(args.output / "geometry.json", data)
+            print(json.dumps(data, indent=2))
+            return 0
+        if args.command == "reference":
+            make_reference(args)
+            return 0
+        if args.command == "preflight":
+            return preflight(args)
+        if args.command == "aggregate":
+            aggregate(args.output)
+            return 0
+        if args.command == "agv-test":
+            if not args.execute:
+                return 0 if DockerAgv(args, uuid.uuid4().hex).call("snapshot")["ok"] else 1
+            if not math.isfinite(args.test_distance_mm) or not 0 < args.test_distance_mm <= 150:
+                raise ValueError("AGV test distance must be 0..150 mm")
+            drive = DockerAgv(args, uuid.uuid4().hex)
+            origin = drive.call("snapshot")
+            write_json(args.output / "agv_test_origin.json", dict(origin, origin_file=drive.origin))
+            away = drive.call("move", -args.test_distance_mm/1000., 0.)
+            write_json(args.output / "agv_test_away.json", away)
+            home = drive.call("move", 0., 0.)
+            write_json(args.output / "agv_test_return.json", home)
+            print(json.dumps(home, indent=2))
+            return 0
+        return run(args)
+    except (Exception, KeyboardInterrupt) as exc:
+        print("Stopped: " + (str(exc) or type(exc).__name__), file=sys.stderr, flush=True)
+        return 130 if isinstance(exc, KeyboardInterrupt) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

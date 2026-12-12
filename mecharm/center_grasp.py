@@ -56,7 +56,9 @@ def top_geometry(target, depth_frame, gravity, shape):
     expected_long = STUD_SPACING_MM * (4 if shape == "LEGO_2_4" else 2)
     if not (.80 * expected_short <= short <= 1.15 * expected_short
             and .80 * expected_long <= long <= 1.15 * expected_long):
-        raise ValueError(f"LEGO の上面全体の輪郭を確認できません（{short:.1f} × {long:.1f} mm）")
+        error = ValueError(f"LEGO の上面全体の輪郭を確認できません（{short:.1f} × {long:.1f} mm）")
+        error.measured_size_mm = (short, long)
+        raise error
     corners = cv2.boxPoints(rectangle)
     edges = np.roll(corners, -1, axis=0) - corners
     long_edge = edges[np.argmax(np.linalg.norm(edges, axis=1))]
@@ -83,7 +85,7 @@ def top_geometry(target, depth_frame, gravity, shape):
     if len(table) < 150:
         raise ValueError("LEGO 周辺の作業面までの深度を確認できません")
     return replace(target, pixel=pixel, camera_mm=center, edge_rays=rays,
-                   thickness_mm=float(np.median(table)))
+                   thickness_mm=float(np.median(table)), measured_size_mm=(short, long))
 
 
 def combine_survey(observations, gravity, shape):
@@ -112,14 +114,17 @@ def combine_survey(observations, gravity, shape):
                    thickness_mm=float(np.median(thicknesses)))
 
 
-def survey_center(camera, arm, seed):
+def survey_center(camera, arm, seed, *, on_frame=None):
     pose = stable_pose(arm)
     with camera:
+        if on_frame is not None and hasattr(on_frame, "on_profile"):
+            on_frame.on_profile(camera.pipeline.get_active_profile())
         with GravitySensor(camera.pipeline.get_active_profile()) as sensor:
             gravity = sensor.down_in_camera()
             target = camera.locate(refine=lambda item, depth: top_geometry(item, depth, gravity, camera.shape),
                                    stability_mm=SURVEY_CENTER_SPREAD_MM, sample_count=SURVEY_SAMPLE_COUNT,
-                                   combine=lambda items: combine_survey(items, gravity, camera.shape))
+                                   combine=lambda items: combine_survey(items, gravity, camera.shape),
+                                   on_frame=on_frame)
     arm.search_angles(previous=seed)
     after = stable_pose(arm)
     if np.linalg.norm(after[:3] - pose[:3]) > .5 or orientation_error(after[3:], pose[3:]) > .5:
