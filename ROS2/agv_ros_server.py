@@ -66,13 +66,14 @@ def main():
             if command not in ("snapshot","inspect","pulse","move","stop"):raise ValueError("Unknown action")
             numbers={k:float(value.get(k,default)) for k,default in
                      [("x_m",0.),("y_m",0.),("speed",.01),("pulse_ms",30.),("direction",-1.),
-                      ("tolerance",.002),("heading_tolerance_deg",.5)]}
+                      ("tolerance",.002),("heading_tolerance_deg",.5),("cross_track_tolerance",.020)]}
             if not all(math.isfinite(v) for v in numbers.values()):raise ValueError("Nonfinite motion argument")
             if numbers["direction"] not in (-1.,1.):raise ValueError("Invalid direction")
             argv=[sys.executable,str(args.script.resolve()),command,"--origin",str(origin),
                   "--x-m",str(numbers["x_m"]),"--y-m",str(numbers["y_m"]),"--speed",str(numbers["speed"]),
                   "--pulse-ms",str(numbers["pulse_ms"]),"--direction",str(int(numbers["direction"])),
                   "--tolerance",str(numbers["tolerance"]),"--heading-tolerance-deg",str(numbers["heading_tolerance_deg"]),
+                  "--cross-track-tolerance",str(numbers["cross_track_tolerance"]),
                   "--namespace",args.namespace,"--lease-stdin"]
             child=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             out,err=[],[]

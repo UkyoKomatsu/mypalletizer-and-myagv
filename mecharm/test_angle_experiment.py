@@ -27,6 +27,22 @@ def odom(x=0., y=0., yaw=0.):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_agv_arrival_reports_compensated_cross_track_separately(self):
+        drive=native.LocalDrive.__new__(native.LocalDrive)
+        current=odom(.003,.012,np.radians(2.5))
+        drive.args=SimpleNamespace(max_distance=.35,speed=.005,tolerance=.005,
+            heading_tolerance_deg=5.,cross_track_tolerance=.020)
+        drive.stopped=lambda **kw:current.copy()
+        drive.enable=lambda enabled:None
+        drive.lease_check=lambda:None
+        result=drive.move(odom(),0.,0.)
+        self.assertGreater(result['error_m'],drive.args.tolerance)
+        self.assertLess(abs(result['longitudinal_error_m']),drive.args.tolerance)
+        self.assertAlmostEqual(abs(result['cross_track_error_m']),.012)
+        drive.args.cross_track_tolerance=.010
+        with self.assertRaisesRegex(RuntimeError,'Cross-track'):
+            drive.move(odom(),0.,0.)
+
     def test_delayed_forward_pulse_stops_at_first_motion_and_sends_zero(self):
         drive = native.LocalDrive.__new__(native.LocalDrive)
         now = [100.]

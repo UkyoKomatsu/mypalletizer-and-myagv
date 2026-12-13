@@ -25,7 +25,8 @@ def call(args):
         if request_pub.get_subscription_count()==0:raise RuntimeError("Onboard experiment gateway is not connected")
         value=dict(request_id=request_id,command=args.command,origin=str(args.origin),
                    x_m=args.x_m,y_m=args.y_m,speed=args.speed,pulse_ms=args.pulse_ms,direction=args.direction,
-                   tolerance=args.tolerance,heading_tolerance_deg=args.heading_tolerance_deg)
+                   tolerance=args.tolerance,heading_tolerance_deg=args.heading_tolerance_deg,
+                   cross_track_tolerance=args.cross_track_tolerance)
         message=String();message.data=json.dumps(value);request_pub.publish(message)
         heartbeat=String();heartbeat.data=request_id
         deadline=time.monotonic()+(600. if args.command=="move" else 30.);last=0.;last_request=time.monotonic()

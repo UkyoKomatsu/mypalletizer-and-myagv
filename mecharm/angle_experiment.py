@@ -18,7 +18,7 @@ import uuid
 import numpy as np
 
 import config
-from angle_geometry import base_transform, camera_orbit, orbit_offset, transport_pose
+from angle_geometry import base_transform, body_displacement, camera_orbit, orbit_offset, transport_pose
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -66,7 +66,8 @@ class DockerAgv:
                "--origin", self.origin, "--x-m", str(x), "--y-m", str(y),
                "--speed", str(self.args.agv_speed),
                "--tolerance", str(getattr(self.args, "agv_tolerance_mm", 5.)/1000.),
-               "--heading-tolerance-deg", str(getattr(self.args, "agv_heading_tolerance_deg", 2.))]
+               "--heading-tolerance-deg", str(getattr(self.args, "agv_heading_tolerance_deg", 5.)),
+               "--cross-track-tolerance", str(getattr(self.args,"agv_cross_track_mm",20.)/1000.)]
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, encoding="utf-8", errors="replace")
         try:
@@ -454,7 +455,10 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             departure = drive.call("inspect")
             departure["origin"] = reference["agv_origin"]
             initial_transform = mounting_transform(args, departure["origin"], departure["current"])
-            if np.linalg.norm(initial_transform[:3, 3]) > getattr(args, "agv_tolerance_mm", 5.)+1.:
+            initial_body, initial_yaw = body_displacement(departure["origin"], departure["current"])
+            if (abs(initial_body[0])*1000 > getattr(args, "agv_tolerance_mm", 5.)+1.
+                    or abs(initial_body[1])*1000 > getattr(args,"agv_cross_track_mm",20.)
+                    or abs(math.degrees(initial_yaw)) > getattr(args,"agv_heading_tolerance_deg",5.)):
                 raise RuntimeError("AGV is not at the registered reference origin; re-register the reference")
             arm.set_gripper(opening=True)
             # Move to the common zero-view posture BEFORE moving the mobile base.
@@ -672,7 +676,8 @@ def main(argv=None):
     parser.add_argument("--grasp-depth-mm", type=float, default=8.)
     parser.add_argument("--agv-speed", type=float, default=.01)
     parser.add_argument("--agv-tolerance-mm", type=float, default=5.)
-    parser.add_argument("--agv-heading-tolerance-deg", type=float, default=2.)
+    parser.add_argument("--agv-heading-tolerance-deg", type=float, default=5.)
+    parser.add_argument("--agv-cross-track-mm", type=float, default=20.)
     parser.add_argument("--angle-tolerance-deg", type=float, default=2.)
     parser.add_argument("--range-tolerance-mm", type=float, default=10.)
     parser.add_argument("--container", default="ros2_galactic")
@@ -692,7 +697,8 @@ def main(argv=None):
         if (not 1 <= args.trials <= 100 or not math.isfinite(args.grasp_depth_mm) or args.grasp_depth_mm <= 0
                 or not math.isfinite(args.agv_speed) or not 0 < args.agv_speed <= .02
                 or not math.isfinite(args.agv_tolerance_mm) or not .5 <= args.agv_tolerance_mm <= 10.
-                or not math.isfinite(args.agv_heading_tolerance_deg) or not 0 < args.agv_heading_tolerance_deg <= 2.
+                or not math.isfinite(args.agv_heading_tolerance_deg) or not 0 < args.agv_heading_tolerance_deg <= 5.
+                or not math.isfinite(args.agv_cross_track_mm) or not 1 <= args.agv_cross_track_mm <= 30.
                 or not math.isfinite(args.angle_tolerance_deg) or not 0 < args.angle_tolerance_deg <= 3
                 or not math.isfinite(args.range_tolerance_mm) or not 0 < args.range_tolerance_mm <= 20
                 or (args.arm_origin_agv_mm is not None and not np.isfinite(args.arm_origin_agv_mm).all())):

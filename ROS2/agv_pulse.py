@@ -198,7 +198,10 @@ class LocalDrive:
         if distance>self.args.max_distance:
             raise RuntimeError("Travel limit exceeded before motion")
         initial_vector=(target[0]-start["x"],target[1]-start["y"])
-        best=distance; no_progress=0
+        if abs(y)>1e-9:
+            raise RuntimeError("Angle experiments only support longitudinal base travel")
+        initial_long=c*initial_vector[0]+s*initial_vector[1]
+        best=abs(initial_long); no_progress=0
         deadline=time.monotonic()+max(30.,distance/min(self.args.speed,.002)*2.+30.)
         self.enable(True)
         p=start
@@ -206,22 +209,23 @@ class LocalDrive:
             self.lease_check()
             dx,dy=target[0]-p["x"],target[1]-p["y"]
             error=math.hypot(dx,dy)
+            longitudinal=c*dx+s*dy
+            cross_track=-s*dx+c*dy
             heading=abs(wrap(p["yaw"]-origin["yaw"]))
             if heading>math.radians(self.args.heading_tolerance_deg):
                 raise RuntimeError("Heading drift exceeded configured limit")
-            if error<=self.args.tolerance:
+            if abs(cross_track)>self.args.cross_track_tolerance:
+                raise RuntimeError("Cross-track drift exceeded compensated travel window")
+            if abs(longitudinal)<=self.args.tolerance:
                 return dict(origin=origin,start=start,current=p,target_xy=target,error_m=error,
+                            longitudinal_error_m=longitudinal,cross_track_error_m=cross_track,
+                            arrival_basis="longitudinal_with_bounded_cross_track_compensation",
                             heading_error_deg=math.degrees(heading),transport="onboard_bounded_pulses")
-            if dx*initial_vector[0]+dy*initial_vector[1]<0. and error>self.args.tolerance:
+            if longitudinal*initial_long<0.:
                 raise RuntimeError("Passed target outside tolerance; no automatic reversal")
             if math.hypot(p["x"]-start["x"],p["y"]-start["y"])>self.args.max_distance+.005:
                 raise RuntimeError("Measured distance limit exceeded")
-            c,s=math.cos(p["yaw"]),math.sin(p["yaw"])
-            bx,by=c*dx+s*dy,-s*dx+c*dy
-            if abs(bx)>=abs(by):
-                vx,vy=(.02 if bx>0 else -.01),0.
-            else:
-                vx,vy=0.,math.copysign(.02,by)
+            vx,vy=(.02 if longitudinal>0 else -.01),0.
             # Real stopped-start tests: 30 ms produced no measurable travel;
             # 150 ms produced 0.7--2.5 mm. Recheck stopped odometry after every
             # pulse; never extend a pulse while waiting for progress.
@@ -233,8 +237,8 @@ class LocalDrive:
             receipt=self.pulse(vx,vy,duration,stopped_before=p,
                                stop_after_m=.002 if stronger else None,velocity_limit=.06 if stronger else .04)
             p=receipt["after"]
-            if error<best-.0002:
-                best=error;no_progress=0
+            if abs(longitudinal)<best-.0002:
+                best=abs(longitudinal);no_progress=0
             else:
                 no_progress+=1
             if no_progress>4:
@@ -258,13 +262,15 @@ def main():
     p.add_argument("--max-distance",type=float,default=.35)
     p.add_argument("--tolerance",type=float,default=.002)
     p.add_argument("--heading-tolerance-deg",type=float,default=.5)
+    p.add_argument("--cross-track-tolerance",type=float,default=.020)
     p.add_argument("--pulse-ms",type=float,default=30.)
     p.add_argument("--direction",type=int,choices=(-1,1),default=-1)
     p.add_argument("--lease-stdin",action="store_true")
     p.add_argument("--namespace",default="")
     a=p.parse_args()
-    if (not all(math.isfinite(v) for v in [a.x_m,a.y_m,a.speed,a.max_distance,a.tolerance,a.pulse_ms,a.heading_tolerance_deg])
-            or not 0<a.speed<=.01 or not .0005<=a.tolerance<=.01 or not 0<a.heading_tolerance_deg<=2.
+    if (not all(math.isfinite(v) for v in [a.x_m,a.y_m,a.speed,a.max_distance,a.tolerance,a.pulse_ms,a.heading_tolerance_deg,a.cross_track_tolerance])
+            or not 0<a.speed<=.01 or not .0005<=a.tolerance<=.01 or not 0<a.heading_tolerance_deg<=5.
+            or not .001<=a.cross_track_tolerance<=.03
             or not 0<a.max_distance<=.35 or not 10<=a.pulse_ms<=150):
         p.error("Invalid bounded-motion parameters")
     a.origin.parent.mkdir(parents=True,exist_ok=True)
