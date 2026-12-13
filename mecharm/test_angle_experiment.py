@@ -149,6 +149,33 @@ class DriveTests(unittest.TestCase):
 
 
 class TrialOrderTests(unittest.TestCase):
+    def test_resume_preserves_failed_trial_and_continues_count(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            existing = root/"trial_001/result.json"
+            experiment.write_json(existing, dict(trial=1,angle_deg=0.,status="failed"))
+            original = existing.read_bytes()
+            (root/"trial_002").mkdir()  # Interrupted at the placement prompt.
+            experiment.write_json(root/"baseline.json",dict(midpoint_px=[10.,20.]))
+            experiment.write_json(root/"experiment.json",dict(original_session=True))
+            args = SimpleNamespace(execute=True,resume=True,output=root,baseline=None,angles=[0.],trials=2)
+            made=[]
+            def preflight(unused):
+                experiment.write_json(root/"preflight.json",dict(search_plans=[dict(angle_deg=0.,available=True)]))
+                return 0
+            def trial(a,r,d,directory,index,angle):
+                made.append(index)
+                experiment.write_json(directory/"result.json",dict(trial=index,angle_deg=angle,status="failed"))
+            with patch.object(experiment,"read_reference",return_value=dict(agv_origin_file="/tmp/test.json")), \
+                    patch.object(experiment,"preflight",side_effect=preflight), \
+                    patch.object(experiment,"trial",side_effect=trial), \
+                    patch.object(experiment.subprocess,"check_output",return_value="offline\n"), \
+                    patch("builtins.input",return_value=""):
+                self.assertEqual(experiment.run(args),0)
+            self.assertEqual(made,[3])
+            self.assertEqual(existing.read_bytes(),original)
+            self.assertTrue(json.loads((root/"experiment.json").read_text())["original_session"])
+
     def exercise_trial(self, fail_return=False, angle=30.):
         from contextlib import nullcontext
         from arm_controller import rotation_from_rpy, rpy_from_rotation, PickPlan

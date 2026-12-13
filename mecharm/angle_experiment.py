@@ -602,34 +602,52 @@ def run(args):
         print("No motion: add --execute only after reference and preflight are valid")
         return preflight(args)
     reference = read_reference(args)
+    resuming = getattr(args, "resume", False)
+    if (args.output / "experiment.json").exists() and not resuming:
+        raise ValueError("Output already contains an experiment; choose a new directory or --resume")
     # Check streams, odometry and every requested endpoint before any motion.
     if preflight(args):
         raise RuntimeError("Preflight failed; no robot motion was started")
     conditions = json.loads((args.output / "preflight.json").read_text(encoding="utf-8"))["search_plans"]
     write_json(args.output / "conditions.json", conditions)
+    existing = [json.loads(p.read_text(encoding="utf-8")) for p in args.output.glob("trial_*/result.json")]
+    if resuming and (args.output / "baseline.json").exists() and not args.baseline:
+        args.baseline = args.output / "baseline.json"
     if args.baseline:
         write_json(args.output / "baseline.json", json.loads(args.baseline.read_text(encoding="utf-8")))
-    write_json(args.output / "experiment.json", dict(arguments=vars(args),
+    session = dict(arguments=vars(args).copy(),
                reference=reference, config={k: v for k, v in vars(config).items() if k.isupper()},
                revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(),
                time_utc=datetime.now(timezone.utc).isoformat(),
-               definition="One stopped 7-frame survey; no post-approach image correction; no lift/stow"))
+               definition="One stopped 7-frame survey; no post-approach image correction; no lift/stow",
+               conditions=conditions)
+    write_json(args.output / "sessions" / (datetime.now().strftime("%Y%m%d_%H%M%S")+".json"), session)
+    if not (args.output / "experiment.json").exists():
+        write_json(args.output / "experiment.json", session)
     if not args.baseline:
         directory = args.output / "baseline_capture"
         if directory.exists():
-            raise ValueError("Baseline directory already exists; use a new --output")
+            if not resuming:
+                raise ValueError("Baseline directory already exists; use a new --output")
+            attempt = 2
+            while (args.output / ("baseline_capture_%03d" % attempt)).exists():
+                attempt += 1
+            directory = args.output / ("baseline_capture_%03d" % attempt)
         directory.mkdir()
         input("0°の基準画像を別試行で登録します。LEGOを置き、手を離してEnter: ")
         drive = DockerAgv(args, uuid.uuid4().hex)
         drive.origin = reference["agv_origin_file"]
         trial(args, reference, drive, directory, 0, 0., baseline_registration=True)
-    index = 0
+    used_indices = [int(p.name[6:]) for p in args.output.glob("trial_*")
+                    if p.is_dir() and p.name[6:].isdigit()]
+    index = max([r["trial"] for r in existing]+used_indices+[0])
     for angle in args.angles:
         condition = next(p for p in conditions if p["angle_deg"] == angle)
         if not condition["available"]:
             print("Condition unavailable, no motion: %g deg: %s" % (angle, condition["reason"]), flush=True)
             continue
-        for repetition in range(args.trials):
+        completed = sum(r["angle_deg"]==angle for r in existing)
+        for repetition in range(completed, args.trials):
             index += 1
             directory = args.output / ("trial_%03d" % index)
             if directory.exists():
@@ -665,6 +683,7 @@ def main(argv=None):
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--output", type=Path, default=Path("angle_runs") / datetime.now().strftime("%Y%m%d_%H%M%S"))
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--resume", action="store_true", help="Keep recorded trials and continue the requested counts")
     parser.add_argument("--test-distance-mm", type=float, default=20.)
     args = parser.parse_args(argv)
     try:
