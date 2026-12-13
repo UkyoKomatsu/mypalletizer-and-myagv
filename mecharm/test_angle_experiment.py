@@ -17,6 +17,9 @@ import angle_experiment as experiment
 spec = importlib.util.spec_from_file_location("agv_distance", Path(__file__).resolve().parents[1] / "ROS2/agv_distance.py")
 agv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agv)
+native_spec = importlib.util.spec_from_file_location("agv_pulse", Path(__file__).resolve().parents[1] / "ROS2/agv_pulse.py")
+native = importlib.util.module_from_spec(native_spec)
+native_spec.loader.exec_module(native)
 
 
 def odom(x=0., y=0., yaw=0.):
@@ -24,6 +27,27 @@ def odom(x=0., y=0., yaw=0.):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_delayed_forward_pulse_stops_at_first_motion_and_sends_zero(self):
+        drive = native.LocalDrive.__new__(native.LocalDrive)
+        now = [100.]
+        sent=[]
+        drive.args=SimpleNamespace(lease_stdin=False)
+        drive.current=dict(x=0.,y=0.,vx=0.,vy=0.)
+        drive.received=100.;drive.pulses=[]
+        drive.publish=lambda x=0.,y=0.:sent.append((x,y))
+        def spin():
+            now[0]+=.01;drive.received=now[0]
+            if now[0]>=100.3:
+                drive.current.update(x=drive.current['x']+.001,vx=.02)
+        drive.spin=spin
+        drive.stopped=lambda **kw:dict(drive.current, vx=0.,vy=0.)
+        with patch.object(native.time,"monotonic",side_effect=lambda:now[0]):
+            receipt=drive.pulse(.02,0.,.4,stop_after_m=.002,velocity_limit=.04)
+        self.assertGreaterEqual(receipt['displacement_m'],.002)
+        self.assertLess(receipt['stopped_after_s'],.4)
+        self.assertEqual(sent[-1],(0.,0.))
+        self.assertIn((.02,0.),sent)
+
     def test_300_mm_30_deg(self):
         retreat, dz = geometry.orbit_offset(300., 30.)
         self.assertAlmostEqual(retreat, 150.)

@@ -2,11 +2,11 @@
 
 Every pulse is followed by zero and stationary feedback. A continuous motion
 command is never held while waiting for remote feedback. Default mean travel
-speed is at most 10 mm/s, with 150-ms pulses at the minimum legacy command level.
+speed is at most 10 mm/s. Reverse uses level 1 for 150 ms; forward and lateral
+travel use level 2 for at most 400 ms, ending at the first 2-mm displacement.
 """
 
 import argparse
-import fcntl
 import json
 import math
 import os
@@ -156,7 +156,7 @@ class LocalDrive:
                 return dict(p)
         raise RuntimeError("Stationary feedback not confirmed")
 
-    def pulse(self, x, y, duration, stopped_before=None):
+    def pulse(self, x, y, duration, stopped_before=None, stop_after_m=None, velocity_limit=.18):
         self.lease_check()
         before = self.stopped(send_zero=True) if stopped_before is None else dict(stopped_before)
         if (time.monotonic()-self.received > .25 or math.hypot(self.current["vx"], self.current["vy"]) > .003
@@ -168,10 +168,13 @@ class LocalDrive:
                 self.lease_check()
                 if time.monotonic()-self.received>.25:
                     raise RuntimeError("Odometry stale during pulse")
-                if math.hypot(self.current["vx"],self.current["vy"])>.18:
+                if math.hypot(self.current["vx"],self.current["vy"])>velocity_limit:
                     raise RuntimeError("Unexpected velocity above bounded-pulse limit")
-                if math.hypot(self.current["x"]-before["x"],self.current["y"]-before["y"])>.015:
+                displacement=math.hypot(self.current["x"]-before["x"],self.current["y"]-before["y"])
+                if displacement>.015:
                     raise RuntimeError("Pulse travel exceeded 15 mm; stopped")
+                if stop_after_m is not None and displacement>=stop_after_m:
+                    break
                 self.publish(x,y)
                 self.spin()
         finally:
@@ -216,14 +219,19 @@ class LocalDrive:
             c,s=math.cos(p["yaw"]),math.sin(p["yaw"])
             bx,by=c*dx+s*dy,-s*dx+c*dy
             if abs(bx)>=abs(by):
-                vx,vy=math.copysign(.01,bx),0.
+                vx,vy=(.02 if bx>0 else -.01),0.
             else:
-                vx,vy=0.,math.copysign(.01,by)
+                vx,vy=0.,math.copysign(.02,by)
             # Real stopped-start tests: 30 ms produced no measurable travel;
             # 150 ms produced 0.7--2.5 mm. Recheck stopped odometry after every
             # pulse; never extend a pulse while waiting for progress.
-            duration=.15
-            receipt=self.pulse(vx,vy,duration,stopped_before=p)
+            # Forward level 1 and 150-ms level 2 did not move this vehicle.
+            # A first-motion diagnostic at level 2 moved 4.9 mm and stopped
+            # after the 2-mm feedback threshold, at 390 ms. Keep this bounded.
+            stronger = vx>0 or vy!=0
+            duration=.4 if stronger else .15
+            receipt=self.pulse(vx,vy,duration,stopped_before=p,
+                               stop_after_m=.002 if stronger else None,velocity_limit=.04)
             p=receipt["after"]
             if error<best-.0002:
                 best=error;no_progress=0
@@ -240,6 +248,7 @@ class LocalDrive:
 
 
 def main():
+    import fcntl
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("command",choices=("snapshot","inspect","pulse","move","stop"))
     p.add_argument("--origin",required=True,type=Path)
@@ -290,6 +299,8 @@ def main():
                 pulse=drive.pulse(a.direction*.01,0.,a.pulse_ms/1000.)
                 result.update(ok=True,origin=current,current=pulse["after"],pulse=pulse)
             elif a.command=="move":
+                if info["max_normalized_command"] < .02:
+                    raise RuntimeError("This vehicle needs the verified level-2 command profile for forward travel")
                 origin=json.loads(a.origin.read_text())
                 result=dict(ok=True,**drive.move(origin,a.x_m,a.y_m))
             else:result=dict(ok=True,current=drive.stopped(send_zero=True))
