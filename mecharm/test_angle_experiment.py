@@ -206,7 +206,8 @@ class TrialOrderTests(unittest.TestCase):
             def trial(a,r,d,directory,index,angle):
                 made.append(index)
                 experiment.write_json(directory/"result.json",dict(trial=index,angle_deg=angle,status="failed"))
-            with patch.object(experiment,"read_reference",return_value=dict(agv_origin_file="/tmp/test.json")), \
+            with patch.object(experiment,"COLLISION_INHIBIT",root/"no_collision_flag.json"), \
+                    patch.object(experiment,"read_reference",return_value=dict(agv_origin_file="/tmp/test.json")), \
                     patch.object(experiment,"preflight",side_effect=preflight), \
                     patch.object(experiment,"trial",side_effect=trial), \
                     patch.object(experiment.subprocess,"check_output",return_value="offline\n"), \
@@ -328,6 +329,37 @@ class TrialOrderTests(unittest.TestCase):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_collision_latch_blocks_motion_before_any_robot_connection(self):
+        from arm_controller import ArmController, ArmError
+        import arm_controller
+        from unittest.mock import Mock
+        with TemporaryDirectory() as tmp:
+            flag=Path(tmp)/"collision.json";flag.write_text('{}')
+            with patch.object(arm_controller,"COLLISION_INHIBIT",flag), \
+                    patch.object(arm_controller,"ReliableMechArmSocket") as socket:
+                with self.assertRaises(ArmError):ArmController('execute')
+                with self.assertRaises(ArmError):ArmController('search')
+                socket.assert_not_called()
+            drive=native.LocalDrive.__new__(native.LocalDrive)
+            drive.rpc=Mock()
+            with patch.object(native,"MOTION_INHIBIT",flag):
+                with self.assertRaisesRegex(RuntimeError,'inhibited'):drive.enable(True)
+                with self.assertRaisesRegex(RuntimeError,'inhibited'):drive.pulse(.02,0.,.4)
+                drive.rpc.assert_not_called()
+                drive.SetParameters=SimpleNamespace(Request=lambda:SimpleNamespace())
+                drive.Parameter=lambda **kw:kw
+                drive.ParameterValue=lambda **kw:kw
+                drive.ParameterType=SimpleNamespace(PARAMETER_BOOL=1)
+                drive.set_client=object()
+                drive.rpc.return_value=SimpleNamespace(results=[SimpleNamespace(successful=True)])
+                drive.enable(False)  # Disabling is always available while inhibited.
+                drive.rpc.assert_called_once()
+            with patch.object(experiment,"COLLISION_INHIBIT",flag), \
+                    patch.object(experiment,"preflight") as preflight:
+                with self.assertRaisesRegex(RuntimeError,'collision'):
+                    experiment.run(SimpleNamespace(execute=True))
+                preflight.assert_not_called()
+
     def test_failed_approach_records_error_and_never_descends_or_closes(self):
         from arm_controller import ArmController, ArmError
         arm = ArmController.__new__(ArmController)

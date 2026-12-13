@@ -22,6 +22,7 @@ from angle_geometry import base_transform, body_displacement, camera_orbit, orbi
 
 
 REPO = Path(__file__).resolve().parents[1]
+COLLISION_INHIBIT = REPO/"ROS2/.angle-runtime/collision_inhibit.json"
 
 
 class AgvMotionError(RuntimeError):
@@ -602,6 +603,8 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
 
 
 def run(args):
+    if args.execute and COLLISION_INHIBIT.exists():
+        raise RuntimeError("Experiment motion inhibited after reported collision; inspect physical clearance before any restart")
     if not args.execute:
         print("No motion: add --execute only after reference and preflight are valid")
         return preflight(args)

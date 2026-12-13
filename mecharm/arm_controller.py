@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import math
 import socket
+from pathlib import Path
 from time import monotonic, sleep
 
 import numpy as np
@@ -34,6 +35,7 @@ TIP_LIFT_STEP_MM = 16.0
 TIP_JOINT_STEP_LIMIT_DEG = 22.0
 TIP_JOINT_BIAS_LIMIT_DEG = 4.0
 GRIPPER_READBACK_TOLERANCE = 5
+COLLISION_INHIBIT = Path(__file__).resolve().parents[1]/"ROS2/.angle-runtime/collision_inhibit.json"
 
 
 class OutOfReach(RuntimeError):
@@ -233,6 +235,8 @@ class PickPlan:
 
 class ArmController:
     def __init__(self, mode):
+        if mode in ("execute", "search") and COLLISION_INHIBIT.exists():
+            raise ArmError("衝突後の動作禁止記録があります。実機を停止したまま接触箇所と移動範囲を確認してください")
         self.mode = mode
         self.camera_to_base = None
         self.camera_to_flange = None

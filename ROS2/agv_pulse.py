@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 
+MOTION_INHIBIT = Path.home()/".config/lego-angle/motion_inhibit.json"
 
 def wrap(x):
     return math.atan2(math.sin(x), math.cos(x))
@@ -127,6 +128,8 @@ class LocalDrive:
                     max_normalized_command=values[2].double_value)
 
     def enable(self, enabled):
+        if enabled and MOTION_INHIBIT.exists():
+            raise RuntimeError("Vehicle motion inhibited after reported collision: "+str(MOTION_INHIBIT))
         request = self.SetParameters.Request()
         request.parameters = [self.Parameter(name="allow_motion", value=self.ParameterValue(
             type=self.ParameterType.PARAMETER_BOOL, bool_value=enabled))]
@@ -157,6 +160,8 @@ class LocalDrive:
         raise RuntimeError("Stationary feedback not confirmed")
 
     def pulse(self, x, y, duration, stopped_before=None, stop_after_m=None, velocity_limit=.18):
+        if MOTION_INHIBIT.exists():
+            raise RuntimeError("Vehicle motion inhibited after reported collision")
         self.lease_check()
         before = self.stopped(send_zero=True) if stopped_before is None else dict(stopped_before)
         if (time.monotonic()-self.received > .25 or math.hypot(self.current["vx"], self.current["vy"]) > .003
