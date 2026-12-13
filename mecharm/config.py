@@ -65,6 +65,10 @@ TARGET_COLOR = "yellow"
 TARGET_SHAPE = "LEGO_2_4"
 TARGET_COLORS = ("red", "blue", "yellow", "green")
 TARGET_SHAPES = ("LEGO_2_2", "LEGO_2_4")
+# 2026-12-13 ユーザー実測: J1 は車体中心より約110 mm前方。
+# 左右は中央線上と仮定。Z=0 は未計測の代用で、平面内のヨー補償には影響しない。
+ANGLE_ARM_ORIGIN_AGV_MM = [110.0, 0.0, 0.0]
+ANGLE_ARM_ORIGIN_NOTE = "X approximately +110 mm reported by user; Y assumed centered; Z unmeasured (unused in planar yaw correction)"
 YOLO_MODEL = Path(__file__).resolve().with_name("best.pt")
 YOLO_CONFIDENCE = 0.60
 YOLO_IOU = 0.45

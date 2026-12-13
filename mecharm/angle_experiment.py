@@ -624,7 +624,8 @@ def main(argv=None):
     parser.add_argument("--range-tolerance-mm", type=float, default=10.)
     parser.add_argument("--container", default="ros2_galactic")
     parser.add_argument("--docker-repo", default="/root/git/mypalletizer-and-myagv")
-    parser.add_argument("--arm-origin-agv-mm", nargs=3, type=float)
+    parser.add_argument("--arm-origin-agv-mm", nargs=3, type=float,
+                        default=getattr(config, "ANGLE_ARM_ORIGIN_AGV_MM", None))
     parser.add_argument("--reference", type=Path, default=Path("angle_reference.json"))
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--output", type=Path, default=Path("angle_runs") / datetime.now().strftime("%Y%m%d_%H%M%S"))
