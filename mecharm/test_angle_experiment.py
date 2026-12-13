@@ -257,6 +257,24 @@ class TrialOrderTests(unittest.TestCase):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_failed_approach_records_error_and_never_descends_or_closes(self):
+        from arm_controller import ArmController, ArmError
+        arm = ArmController.__new__(ArmController)
+        arm.client = SimpleNamespace(send_angles=lambda *a, **k: None)
+        arm.gripper_tip = lambda pose: np.asarray(pose[:3])
+        arm.stopped_tip_pose = lambda *a: np.array([7., -9., 35., 0., 0., 0.])
+        arm.compensate_approach_yaw = lambda *a, **k: None
+        plan = SimpleNamespace(approach_pose=np.array([0., 0., 35., 0., 0., 0.]),
+            grasp_pose=np.zeros(6), approach_angles=np.zeros(6))
+        with patch("arm_controller.sleep"), patch.object(arm, "measured_linear") as descend, \
+                patch.object(arm, "set_gripper") as gripper:
+            with self.assertRaises(ArmError):
+                arm.pick_centered(plan, np.zeros(6), -10., lift_and_stow=False)
+            descend.assert_not_called()
+            gripper.assert_not_called()
+        self.assertEqual(arm.grasp_measurements[0]["stage"], "after_approach")
+        np.testing.assert_allclose(arm.grasp_measurements[0]["target_error_mm"], [7., -9., 0.])
+
     def test_visible_edge_and_clipped_outline(self):
         import cv2
         image = np.zeros((480, 640, 3), np.uint8)

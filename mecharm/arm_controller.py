@@ -924,6 +924,7 @@ class ArmController:
         self.lift_and_stow(plan, bias)
 
     def pick_centered(self, plan, search_seed, floor, *, lift_and_stow=True):
+        self.grasp_measurements = []
         expected = plan.approach_pose
         goal_tip = self.gripper_tip(plan.grasp_pose)
         print("サーチで求めた LEGO 中央の真上へ 1 回の指令で移動します", flush=True)
@@ -936,6 +937,10 @@ class ArmController:
         approach_error = tip - expected_tip
         angle = orientation_error(above[3:], expected[3:])
         rpy_error = wrap(above[3:] - expected[3:])
+        self.grasp_measurements.append(dict(stage="after_approach", flange_pose=above.tolist(),
+            tip_mm=tip.tolist(), expected_tip_mm=expected_tip.tolist(), grasp_tip_mm=goal_tip.tolist(),
+            target_error_mm=approach_error.tolist(), orientation_error_deg=float(angle),
+            rpy_error_deg=rpy_error.tolist()))
         print(f"接近後の爪先差 XYZ [mm] {approach_error.round(2).tolist()}、姿勢差 {angle:.2f}° "
               f"（各軸 {rpy_error.round(2).tolist()}）", flush=True)
         if (np.linalg.norm(tip[:2] - goal_tip[:2]) > GRASP_POSITION_TOLERANCE_MM
@@ -959,6 +964,9 @@ class ArmController:
         contact = self.gripper_tip(actual)
         error = contact - goal_tip
         angle = orientation_error(actual[3:], plan.grasp_pose[3:])
+        self.grasp_measurements.append(dict(stage="before_close", flange_pose=actual.tolist(),
+            tip_mm=contact.tolist(), target_tip_mm=goal_tip.tolist(), target_error_mm=error.tolist(),
+            orientation_error_deg=float(angle)))
         print(f"把持直前の爪先差 XYZ [mm] {error.round(2).tolist()}、姿勢差 {angle:.2f}°", flush=True)
         if (np.linalg.norm(error) > GRASP_POSITION_TOLERANCE_MM
                 or abs(error[2]) > XYZ_TOLERANCE_MM or angle > RPY_TOLERANCE_DEG):

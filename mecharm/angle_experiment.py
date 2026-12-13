@@ -433,6 +433,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
     started = time.monotonic()
     zero_pose = np.asarray(reference["zero_flange_pose"])
     recorder = FrameRecorder(directory / "survey")
+    arm = None
     try:
         with Arm("execute") as arm, arm_motion(arm):
             arm.check_ready()
@@ -525,6 +526,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
                           plan=asdict(plan), capture_to_return=capture_to_return)
             write_json(directory / "result.json", result)
             result["grasp_motion"] = arm.pick_centered(plan, home_seed, floor_return, lift_and_stow=False)
+            result["grasp_measurements"] = getattr(arm, "grasp_measurements", [])
             result["status"] = "grasped_image_unmeasurable"
             try:
                 result["grasp_image"] = capture_grasp(args, directory)
@@ -560,6 +562,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             result["agv_failure"] = exc.receipt
         result["elapsed_s"] = time.monotonic()-started
         result["survey_last_frame"] = recorder.last
+        result["grasp_measurements"] = getattr(arm, "grasp_measurements", [])
         write_json(directory / "result.json", result)
         aggregate(args.output)
         # Do not drive home blindly after a camera/arm/odometry failure.
