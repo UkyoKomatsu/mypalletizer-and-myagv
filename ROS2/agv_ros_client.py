@@ -24,10 +24,11 @@ def call(args):
             rclpy.spin_once(node,timeout_sec=.05)
         if request_pub.get_subscription_count()==0:raise RuntimeError("Onboard experiment gateway is not connected")
         value=dict(request_id=request_id,command=args.command,origin=str(args.origin),
-                   x_m=args.x_m,y_m=args.y_m,speed=args.speed,pulse_ms=args.pulse_ms,direction=args.direction)
+                   x_m=args.x_m,y_m=args.y_m,speed=args.speed,pulse_ms=args.pulse_ms,direction=args.direction,
+                   tolerance=args.tolerance,heading_tolerance_deg=args.heading_tolerance_deg)
         message=String();message.data=json.dumps(value);request_pub.publish(message)
         heartbeat=String();heartbeat.data=request_id
-        deadline=time.monotonic()+170.;last=0.
+        deadline=time.monotonic()+(600. if args.command=="move" else 30.);last=0.
         while time.monotonic()<deadline and not result:
             if time.monotonic()-last>.08:
                 heartbeat_pub.publish(heartbeat);last=time.monotonic()

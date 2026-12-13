@@ -64,11 +64,13 @@ class DockerAgv:
                self.args.container, "bash", "-lc", script, "angle-agv",
                self.args.docker_repo + "/ROS2/agv_distance.py", command,
                "--origin", self.origin, "--x-m", str(x), "--y-m", str(y),
-               "--speed", str(self.args.agv_speed)]
+               "--speed", str(self.args.agv_speed),
+               "--tolerance", str(getattr(self.args, "agv_tolerance_mm", 5.)/1000.),
+               "--heading-tolerance-deg", str(getattr(self.args, "agv_heading_tolerance_deg", 2.))]
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, encoding="utf-8", errors="replace")
         try:
-            stdout, stderr = process.communicate(timeout=180)
+            stdout, stderr = process.communicate(timeout=660 if command=="move" else 45)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
             # Killing docker exec alone need not kill the controller in the container.
             subprocess.run(["docker", "exec", "-e", "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
@@ -396,8 +398,20 @@ def preflight(args):
                     camera = camera_orbit(reference["zero_camera"], args.distance_mm, angle,
                                           (-1., 0.), 0., transform)
                     pose = flange_pose(camera, np.asarray(reference["mount"]), rpy)
-                    seed = arm.solve(pose, seed, "Viewing angle %g" % angle)
-                    report["search_plans"].append(dict(angle_deg=angle, pose=pose, angles=seed))
+                    entry = dict(angle_deg=angle, pose=pose, available=False)
+                    try:
+                        candidate = arm.solve(pose, seed, "Viewing angle %g" % angle)
+                        top = np.asarray(reference["zero_camera"])[2, 3]-args.distance_mm
+                        entry["tip_clearance_mm"] = float(arm.gripper_tip(pose)[2]-top)
+                        if entry["tip_clearance_mm"] < 25.:
+                            raise RuntimeError("Tool clearance above LEGO is less than 25 mm")
+                        entry.update(available=True, angles=candidate)
+                        seed = candidate
+                    except Exception as exc:
+                        entry["reason"] = str(exc)
+                    report["search_plans"].append(entry)
+                if not any(p["available"] for p in report["search_plans"]):
+                    report["errors"].append("No requested viewing angle is reachable with tool clearance")
             else:
                 report["errors"].append("No reference yet: run reference with LEGO visible")
     except Exception as exc:
@@ -440,7 +454,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             departure = drive.call("inspect")
             departure["origin"] = reference["agv_origin"]
             initial_transform = mounting_transform(args, departure["origin"], departure["current"])
-            if np.linalg.norm(initial_transform[:3, 3]) > 3.:
+            if np.linalg.norm(initial_transform[:3, 3]) > getattr(args, "agv_tolerance_mm", 5.)+1.:
                 raise RuntimeError("AGV is not at the registered reference origin; re-register the reference")
             arm.set_gripper(opening=True)
             # Move to the common zero-view posture BEFORE moving the mobile base.
@@ -449,7 +463,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             # an arbitrary 5-mm margin under an endpoint (the coarse Cartesian
             # controller itself accepts up to 12 mm of position error).
             target_height = float(np.asarray(reference["zero_camera"])[2, 3])-args.distance_mm
-            floor = target_height + max(35., config.APPROACH_HEIGHT_MM)
+            floor = target_height + 20.
             if min(arm.gripper_tip(stable(arm))[2], arm.gripper_tip(zero_pose)[2]) < floor + 5.:
                 raise RuntimeError("Reference search has insufficient clearance over the observed LEGO")
             result["search_minimum_tip_z_mm"] = floor
@@ -474,9 +488,10 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             arm.check_linear_path(capture_pose, "Angled camera search")
             if arm.gripper_tip(capture_pose)[2] < floor + 5.:
                 raise RuntimeError("Angled search has insufficient clearance over the observed LEGO")
-            arm.measured_linear(capture_pose, capture_pose, floor, "Angled camera search")
-            arm.move_tip_level(arm.gripper_tip(capture_pose), capture_pose[3:], floor,
-                               "Angled search alignment", horizontal_limit=3., height_limit=3., angle_limit=1.5)
+            if abs(retreat) > 1e-9:
+                arm.measured_linear(capture_pose, capture_pose, floor, "Angled camera search")
+                arm.move_tip_level(arm.gripper_tip(capture_pose), capture_pose[3:], floor,
+                                   "Angled search alignment", horizontal_limit=3., height_limit=3., angle_limit=1.5)
             seed = finite_vector(arm.client.get_angles(), 6)
             if seed is None:
                 raise RuntimeError("Cannot read angled search joint angles")
@@ -517,12 +532,24 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             capture_to_return = np.linalg.inv(returned_to_origin) @ capture_transform
             grasp = transport_pose(grasp_away, capture_to_return, rotation, rpy)
             floor_return = floor_away + capture_to_return[2, 3]
+            # All viewing angles use the same taught start for the grasp. The
+            # original approach calibration was measured from this posture.
+            common_seed = np.asarray(config.SEARCH_ANGLES, dtype=float)
+            measured_seed = finite_vector(arm.client.get_angles(), 6)
+            if measured_seed is None:
+                raise RuntimeError("Cannot verify common grasp-start joints")
+            if not arm.tip_joint_path_above(measured_seed, common_seed-measured_seed,
+                                             floor_return+10., "Common grasp start"):
+                raise RuntimeError("Common grasp-start path lacks table clearance")
+            arm.poses["SEARCH_ANGLES"] = common_seed
+            arm.move_search()
             home_seed = finite_vector(arm.client.get_angles(), 6)
             if home_seed is None:
                 raise RuntimeError("Cannot read returned search joint angles")
             arm.poses["SEARCH_ANGLES"] = home_seed
             plan = plan_center(arm, stable(arm), grasp, safe_depth, home_seed, False)
             result.update(grasp_away=grasp_away, grasp_after_return=grasp,
+                          common_grasp_start_angles=home_seed,
                           plan=asdict(plan), capture_to_return=capture_to_return)
             write_json(directory / "result.json", result)
             result["grasp_motion"] = arm.pick_centered(plan, home_seed, floor_return, lift_and_stow=False)
@@ -578,6 +605,8 @@ def run(args):
     # Check streams, odometry and every requested endpoint before any motion.
     if preflight(args):
         raise RuntimeError("Preflight failed; no robot motion was started")
+    conditions = json.loads((args.output / "preflight.json").read_text(encoding="utf-8"))["search_plans"]
+    write_json(args.output / "conditions.json", conditions)
     if args.baseline:
         write_json(args.output / "baseline.json", json.loads(args.baseline.read_text(encoding="utf-8")))
     write_json(args.output / "experiment.json", dict(arguments=vars(args),
@@ -596,6 +625,10 @@ def run(args):
         trial(args, reference, drive, directory, 0, 0., baseline_registration=True)
     index = 0
     for angle in args.angles:
+        condition = next(p for p in conditions if p["angle_deg"] == angle)
+        if not condition["available"]:
+            print("Condition unavailable, no motion: %g deg: %s" % (angle, condition["reason"]), flush=True)
+            continue
         for repetition in range(args.trials):
             index += 1
             directory = args.output / ("trial_%03d" % index)
@@ -614,12 +647,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("geometry", "reference", "preflight", "run", "agv-test", "aggregate"))
     parser.add_argument("--distance-mm", type=float, default=200.)
-    parser.add_argument("--angles", type=float, nargs="+", default=[0., 5., 30.])
+    parser.add_argument("--angles", type=float, nargs="+", default=[0., 15., 30., 45., 50., 60., 70., 80., 90.])
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--color", choices=config.TARGET_COLORS, default=config.TARGET_COLOR)
     parser.add_argument("--shape", choices=config.TARGET_SHAPES, default=config.TARGET_SHAPE)
     parser.add_argument("--grasp-depth-mm", type=float, default=8.)
     parser.add_argument("--agv-speed", type=float, default=.01)
+    parser.add_argument("--agv-tolerance-mm", type=float, default=5.)
+    parser.add_argument("--agv-heading-tolerance-deg", type=float, default=2.)
     parser.add_argument("--angle-tolerance-deg", type=float, default=2.)
     parser.add_argument("--range-tolerance-mm", type=float, default=10.)
     parser.add_argument("--container", default="ros2_galactic")
@@ -637,6 +672,8 @@ def main(argv=None):
             orbit_offset(args.distance_mm, angle)
         if (not 1 <= args.trials <= 100 or not math.isfinite(args.grasp_depth_mm) or args.grasp_depth_mm <= 0
                 or not math.isfinite(args.agv_speed) or not 0 < args.agv_speed <= .02
+                or not math.isfinite(args.agv_tolerance_mm) or not .5 <= args.agv_tolerance_mm <= 10.
+                or not math.isfinite(args.agv_heading_tolerance_deg) or not 0 < args.agv_heading_tolerance_deg <= 2.
                 or not math.isfinite(args.angle_tolerance_deg) or not 0 < args.angle_tolerance_deg <= 3
                 or not math.isfinite(args.range_tolerance_mm) or not 0 < args.range_tolerance_mm <= 20
                 or (args.arm_origin_agv_mm is not None and not np.isfinite(args.arm_origin_agv_mm).all())):

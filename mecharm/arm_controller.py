@@ -597,6 +597,8 @@ class ArmController:
             if reached is None:
                 raise ArmError(f"{stage}の実測関節角を取得できません")
             joint_bias = np.clip(command - reached, -TIP_JOINT_BIAS_LIMIT_DEG, TIP_JOINT_BIAS_LIMIT_DEG)
+            self.last_tip_alignment = dict(stage=stage, command_angles=command.tolist(),
+                actual_angles=reached.tolist(), next_bias_deg=joint_bias.tolist(), actual_pose=actual.tolist())
         raise ArmError(f"{stage}で爪先位置と姿勢が許容範囲に入らなかったため停止しました")
 
     def tip_joint_path_above(self, seed, change, floor, stage):

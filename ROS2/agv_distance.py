@@ -240,6 +240,7 @@ def main(argv=None):
     parser.add_argument("--speed", type=float, default=.01)
     parser.add_argument("--max-distance", type=float, default=.35)
     parser.add_argument("--tolerance", type=float, default=.002)
+    parser.add_argument("--heading-tolerance-deg", type=float, default=.5)
     parser.add_argument("--cmd-topic", default="/cmd_vel")
     parser.add_argument("--odom-topic", default="/odom")
     parser.add_argument("--reason", default="Motion fault requires driver investigation")
@@ -249,7 +250,8 @@ def main(argv=None):
     parser.add_argument("--namespace",default="")
     args = parser.parse_args(argv)
     if (not all(math.isfinite(v) for v in [args.x_m, args.y_m, args.speed, args.max_distance, args.tolerance])
-            or not 0 < args.speed <= .02 or not .0005 <= args.tolerance <= .003
+            or not 0 < args.speed <= .02 or not .0005 <= args.tolerance <= (.01 if args.transport=="onboard" else .003)
+            or not math.isfinite(args.heading_tolerance_deg) or not 0<args.heading_tolerance_deg<=2.
             or not 0 < args.max_distance <= .5
             or math.hypot(args.x_m, args.y_m) > args.max_distance):
         parser.error("Invalid distance/speed; speed <= 0.02 m/s, travel <= 0.5 m")

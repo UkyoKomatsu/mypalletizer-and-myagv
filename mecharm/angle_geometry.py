@@ -9,8 +9,8 @@ def orbit_offset(distance_mm, angle_deg):
     """Return horizontal retreat and camera height change from a nadir view."""
     if not math.isfinite(distance_mm) or distance_mm <= 0:
         raise ValueError("Camera distance must be positive and finite")
-    if not math.isfinite(angle_deg) or not 0 <= angle_deg <= 45:
-        raise ValueError("Viewing angle must be between 0 and 45 degrees")
+    if not math.isfinite(angle_deg) or not 0 <= angle_deg <= 90:
+        raise ValueError("Viewing angle must be between 0 and 90 degrees")
     theta = math.radians(angle_deg)
     return distance_mm * math.sin(theta), distance_mm * (math.cos(theta) - 1)
 

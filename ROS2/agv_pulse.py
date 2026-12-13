@@ -156,9 +156,12 @@ class LocalDrive:
                 return dict(p)
         raise RuntimeError("Stationary feedback not confirmed")
 
-    def pulse(self, x, y, duration):
+    def pulse(self, x, y, duration, stopped_before=None):
         self.lease_check()
-        before = self.stopped(send_zero=True)
+        before = self.stopped(send_zero=True) if stopped_before is None else dict(stopped_before)
+        if (time.monotonic()-self.received > .25 or math.hypot(self.current["vx"], self.current["vy"]) > .003
+                or math.hypot(self.current["x"]-before["x"],self.current["y"]-before["y"]) > .001):
+            raise RuntimeError("Verified stopped pose changed before the next pulse")
         started = time.monotonic()
         try:
             while time.monotonic()-started<duration:
@@ -193,16 +196,16 @@ class LocalDrive:
             raise RuntimeError("Travel limit exceeded before motion")
         initial_vector=(target[0]-start["x"],target[1]-start["y"])
         best=distance; no_progress=0
-        deadline=time.monotonic()+max(20.,distance/self.args.speed*5.+15.)
+        deadline=time.monotonic()+max(30.,distance/min(self.args.speed,.002)*2.+30.)
         self.enable(True)
+        p=start
         while time.monotonic()<deadline:
             self.lease_check()
-            p=self.stopped(send_zero=True)
             dx,dy=target[0]-p["x"],target[1]-p["y"]
             error=math.hypot(dx,dy)
             heading=abs(wrap(p["yaw"]-origin["yaw"]))
-            if heading>math.radians(.5):
-                raise RuntimeError("Heading drift exceeded 0.5 degrees")
+            if heading>math.radians(self.args.heading_tolerance_deg):
+                raise RuntimeError("Heading drift exceeded configured limit")
             if error<=self.args.tolerance:
                 return dict(origin=origin,start=start,current=p,target_xy=target,error_m=error,
                             heading_error_deg=math.degrees(heading),transport="onboard_bounded_pulses")
@@ -220,7 +223,8 @@ class LocalDrive:
             # 150 ms produced 0.7--2.5 mm. Recheck stopped odometry after every
             # pulse; never extend a pulse while waiting for progress.
             duration=.15
-            receipt=self.pulse(vx,vy,duration)
+            receipt=self.pulse(vx,vy,duration,stopped_before=p)
+            p=receipt["after"]
             if error<best-.0002:
                 best=error;no_progress=0
             else:
@@ -244,13 +248,14 @@ def main():
     p.add_argument("--speed",type=float,default=.01)
     p.add_argument("--max-distance",type=float,default=.35)
     p.add_argument("--tolerance",type=float,default=.002)
+    p.add_argument("--heading-tolerance-deg",type=float,default=.5)
     p.add_argument("--pulse-ms",type=float,default=30.)
     p.add_argument("--direction",type=int,choices=(-1,1),default=-1)
     p.add_argument("--lease-stdin",action="store_true")
     p.add_argument("--namespace",default="")
     a=p.parse_args()
-    if (not all(math.isfinite(v) for v in [a.x_m,a.y_m,a.speed,a.max_distance,a.tolerance,a.pulse_ms])
-            or not 0<a.speed<=.01 or not .0005<=a.tolerance<=.003
+    if (not all(math.isfinite(v) for v in [a.x_m,a.y_m,a.speed,a.max_distance,a.tolerance,a.pulse_ms,a.heading_tolerance_deg])
+            or not 0<a.speed<=.01 or not .0005<=a.tolerance<=.01 or not 0<a.heading_tolerance_deg<=2.
             or not 0<a.max_distance<=.35 or not 10<=a.pulse_ms<=150):
         p.error("Invalid bounded-motion parameters")
     a.origin.parent.mkdir(parents=True,exist_ok=True)

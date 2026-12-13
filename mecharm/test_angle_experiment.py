@@ -34,7 +34,7 @@ class GeometryTests(unittest.TestCase):
         zero[:3, 3] = [170., 30., 330.]
         target = np.array([170., 30., 30.])
         for mounting_yaw in [0., 90., 180.]:
-            for angle in [0., 1., 5., 30., 45.]:
+            for angle in [0., 1., 5., 15., 30., 45., 50., 60., 70., 80., 90.]:
                 retreat, _ = geometry.orbit_offset(300., angle)
                 current = odom(-retreat/1000. + .001, .0005, .0003)
                 transform = geometry.base_transform(odom(), current, mounting_yaw, [60., 0., 180.])
@@ -66,7 +66,7 @@ class GeometryTests(unittest.TestCase):
         np.testing.assert_allclose(h @ in_home, point, atol=1e-10)
 
     def test_invalid_geometry_rejected(self):
-        for distance, angle in [(0., 0.), (float("nan"), 30.), (300., -1.), (300., 46.)]:
+        for distance, angle in [(0., 0.), (float("nan"), 30.), (300., -1.), (300., 91.)]:
             with self.assertRaises(ValueError):
                 geometry.orbit_offset(distance, angle)
         with self.assertRaises(ValueError):
@@ -172,6 +172,8 @@ class TrialOrderTests(unittest.TestCase):
             def move_tip_level(self, point, rpy, *unused, **kwargs):
                 state["pose"] = np.r_[point, rpy]
                 return state["pose"], np.zeros(6)
+            def tip_joint_path_above(self, *unused): return True
+            def move_search(self): events.append("common_grasp_start")
             def pick_centered(self, *unused, **kwargs):
                 self_test.assertFalse(kwargs["lift_and_stow"])
                 events.append("close")
@@ -239,6 +241,8 @@ class TrialOrderTests(unittest.TestCase):
         self.assertLess(events.index("away"), events.index("survey"))
         self.assertLess(events.index("survey"), events.index("return"))
         self.assertLess(events.index("return"), events.index("close"))
+        self.assertLess(events.index("return"), events.index("common_grasp_start"))
+        self.assertLess(events.index("common_grasp_start"), events.index("close"))
         self.assertAlmostEqual(saved["grasp_after_return"][0], -51.)
         self.assertEqual(saved["status"], "grasped")
 
