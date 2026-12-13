@@ -2,7 +2,7 @@
 
 Every pulse is followed by zero and stationary feedback. A continuous motion
 command is never held while waiting for remote feedback. Default mean travel
-speed is 10 mm/s, with 15--50 ms pulses at the minimum legacy command level.
+speed is at most 10 mm/s, with 150-ms pulses at the minimum legacy command level.
 """
 
 import argparse
@@ -145,6 +145,8 @@ class LocalDrive:
                     raise RuntimeError("Odometry stale during pulse")
                 if math.hypot(self.current["vx"],self.current["vy"])>.18:
                     raise RuntimeError("Unexpected velocity above bounded-pulse limit")
+                if math.hypot(self.current["x"]-before["x"],self.current["y"]-before["y"])>.015:
+                    raise RuntimeError("Pulse travel exceeded 15 mm; stopped")
                 self.publish(x,y)
                 self.spin()
         finally:
@@ -192,7 +194,10 @@ class LocalDrive:
                 vx,vy=math.copysign(.01,bx),0.
             else:
                 vx,vy=0.,math.copysign(.01,by)
-            duration=min(.05,max(.015,error/.15*.5))
+            # Real stopped-start tests: 30 ms produced no measurable travel;
+            # 150 ms produced 0.7--2.5 mm. Recheck stopped odometry after every
+            # pulse; never extend a pulse while waiting for progress.
+            duration=.15
             receipt=self.pulse(vx,vy,duration)
             if error<best-.0002:
                 best=error;no_progress=0

@@ -60,7 +60,8 @@ class DockerAgv:
                   'if [ -f /root/colcon_ws/install/setup.bash ]; then '
                   'source /root/colcon_ws/install/setup.bash; fi; '
                   'exec python3 "$@"')
-        cmd = ["docker", "exec", self.args.container, "bash", "-lc", script, "angle-agv",
+        cmd = ["docker", "exec", "-e", "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
+               self.args.container, "bash", "-lc", script, "angle-agv",
                self.args.docker_repo + "/ROS2/agv_distance.py", command,
                "--origin", self.origin, "--x-m", str(x), "--y-m", str(y),
                "--speed", str(self.args.agv_speed)]
@@ -70,7 +71,8 @@ class DockerAgv:
             stdout, stderr = process.communicate(timeout=180)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
             # Killing docker exec alone need not kill the controller in the container.
-            subprocess.run(["docker", "exec", self.args.container, "python3",
+            subprocess.run(["docker", "exec", "-e", "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
+                            self.args.container, "python3",
                             self.args.docker_repo + "/ROS2/agv_distance.py", "cancel",
                             "--origin", self.origin], timeout=8, check=False)
             process.kill()
