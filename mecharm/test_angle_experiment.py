@@ -169,6 +169,9 @@ class TrialOrderTests(unittest.TestCase):
             def solve(self, *unused): return np.zeros(6)
             def gripper_tip(self, p): return p[:3]
             def measured_linear(self, p, *unused): state["pose"] = p.copy()
+            def move_tip_level(self, point, rpy, *unused, **kwargs):
+                state["pose"] = np.r_[point, rpy]
+                return state["pose"], np.zeros(6)
             def pick_centered(self, *unused, **kwargs):
                 self_test.assertFalse(kwargs["lift_and_stow"])
                 events.append("close")

@@ -444,8 +444,17 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             arm.set_gripper(opening=True)
             # Move to the common zero-view posture BEFORE moving the mobile base.
             arm.check_linear_path(zero_pose, "Common reference search")
-            floor = min(arm.gripper_tip(stable(arm))[2], arm.gripper_tip(zero_pose)[2]) - 5.
+            # A search move stays above the observed object, rather than using
+            # an arbitrary 5-mm margin under an endpoint (the coarse Cartesian
+            # controller itself accepts up to 12 mm of position error).
+            target_height = float(np.asarray(reference["zero_camera"])[2, 3])-args.distance_mm
+            floor = target_height + max(35., config.APPROACH_HEIGHT_MM)
+            if min(arm.gripper_tip(stable(arm))[2], arm.gripper_tip(zero_pose)[2]) < floor + 5.:
+                raise RuntimeError("Reference search has insufficient clearance over the observed LEGO")
+            result["search_minimum_tip_z_mm"] = floor
             arm.measured_linear(zero_pose, zero_pose, floor, "Common reference search")
+            arm.move_tip_level(arm.gripper_tip(zero_pose), zero_pose[3:], floor,
+                               "Reference search alignment", horizontal_limit=3., height_limit=3., angle_limit=1.5)
             expected_transform = np.eye(4)
             expected_transform[0, 3] = -retreat
             expected_camera = camera_orbit(reference["zero_camera"], args.distance_mm, angle,
@@ -462,8 +471,11 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
                                          (-1., 0.), 0., current_to_origin)
             capture_pose = flange_pose(wanted_camera, np.asarray(reference["mount"]), rpy)
             arm.check_linear_path(capture_pose, "Angled camera search")
-            floor = min(arm.gripper_tip(zero_pose)[2], arm.gripper_tip(capture_pose)[2]) - 5.
+            if arm.gripper_tip(capture_pose)[2] < floor + 5.:
+                raise RuntimeError("Angled search has insufficient clearance over the observed LEGO")
             arm.measured_linear(capture_pose, capture_pose, floor, "Angled camera search")
+            arm.move_tip_level(arm.gripper_tip(capture_pose), capture_pose[3:], floor,
+                               "Angled search alignment", horizontal_limit=3., height_limit=3., angle_limit=1.5)
             seed = finite_vector(arm.client.get_angles(), 6)
             if seed is None:
                 raise RuntimeError("Cannot read angled search joint angles")
