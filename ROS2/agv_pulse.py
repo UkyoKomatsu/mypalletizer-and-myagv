@@ -231,7 +231,7 @@ class LocalDrive:
             stronger = vx>0 or vy!=0
             duration=.4 if stronger else .15
             receipt=self.pulse(vx,vy,duration,stopped_before=p,
-                               stop_after_m=.002 if stronger else None,velocity_limit=.04)
+                               stop_after_m=.002 if stronger else None,velocity_limit=.06 if stronger else .04)
             p=receipt["after"]
             if error<best-.0002:
                 best=error;no_progress=0
