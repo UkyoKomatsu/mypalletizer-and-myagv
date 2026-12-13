@@ -27,6 +27,35 @@ def odom(x=0., y=0., yaw=0.):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_retreat_only_policy_rejects_forward_turn_drift_and_expiry(self):
+        p=dict(mode='retreat_only',origin=odom(),max_retreat_m=.04,expires_unix=200.)
+        self.assertIsNone(native.motion_policy_error(p,odom(),-.01,0.,100.))
+        self.assertIsNone(native.motion_policy_error(p,odom(-.029),-.01,0.,100.))
+        for current,x,y,now in [(odom(),.01,0.,100.),(odom(),-.01,.01,100.),
+                (odom(),-.02,0.,100.),(odom(-.041),-.01,0.,100.),
+                (odom(y=.011),-.01,0.,100.),(odom(yaw=np.radians(.6)),-.01,0.,100.),
+                (odom(),-.01,0.,201.)]:
+            self.assertIsNotNone(native.motion_policy_error(p,current,x,y,now))
+        self.assertIsNotNone(native.motion_policy_error({},odom(),-.01,0.,100.))
+
+    def test_bounded_recovery_never_allows_forward_near_declared_initial_position(self):
+        p=dict(mode='bounded_recovery',origin=odom(),max_retreat_m=.04,
+               forward_stop_back_m=.015,expires_unix=200.)
+        self.assertIsNone(native.motion_policy_error(p,odom(-.030),.02,0.,100.))
+        self.assertIsNotNone(native.motion_policy_error(p,odom(-.014),.02,0.,100.))
+        self.assertIsNotNone(native.motion_policy_error(p,odom(),.02,0.,100.))
+        self.assertIsNotNone(native.motion_policy_error(p,odom(-.020),.02,.01,100.))
+        self.assertIsNone(native.motion_policy_error(p,odom(),-.01,0.,100.))
+
+    def test_old_reference_rejected_after_user_declares_new_initial_position(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);active=root/'current.json';reference=root/'reference.json'
+            experiment.write_json(active,dict(setup_id='new-initial-position'))
+            experiment.write_json(reference,dict(setup_id='old-origin'))
+            with patch.object(experiment,'CURRENT_SETUP',active):
+                with self.assertRaisesRegex(ValueError,'old setup'):
+                    experiment.read_reference(SimpleNamespace(reference=reference))
+
     def test_agv_arrival_reports_compensated_cross_track_separately(self):
         drive=native.LocalDrive.__new__(native.LocalDrive)
         current=odom(.003,.012,np.radians(2.5))

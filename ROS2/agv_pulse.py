@@ -23,6 +23,45 @@ def wrap(x):
     return math.atan2(math.sin(x), math.cos(x))
 
 
+def motion_policy_error(policy, current, x, y, now, *, enabling=False):
+    """An incident latch may grant only a short, expiring retreat from a fresh origin."""
+    mode = policy.get("mode")
+    if mode not in ("retreat_only", "bounded_recovery"):
+        return "Vehicle motion inhibited after reported collision"
+    try:
+        origin = policy["origin"]
+        limit = float(policy["max_retreat_m"])
+        expires = float(policy["expires_unix"])
+        if (not all(math.isfinite(v) for v in [limit, expires, x, y, now])
+                or not 0 < limit <= .04 or now >= expires):
+            return "Retreat permission expired or invalid"
+        if current is None or any(current[k] != origin[k] for k in ("frame_id", "child_frame_id")):
+            return "Retreat odometry frame unavailable or changed"
+        dx, dy = current["x"]-origin["x"], current["y"]-origin["y"]
+        c, s = math.cos(origin["yaw"]), math.sin(origin["yaw"])
+        back = -(c*dx+s*dy)
+        side = -s*dx+c*dy
+        heading = abs(wrap(current["yaw"]-origin["yaw"]))
+        if not all(math.isfinite(v) for v in [back, side, heading]):
+            return "Retreat odometry is invalid"
+        if back < -.001 or back >= limit or abs(side) > .01 or heading > math.radians(.5):
+            return "Retreat displacement or heading boundary reached"
+        if not enabling:
+            if y != 0.:
+                return "Lateral motion is not permitted during clearance recovery"
+            if -.01 <= x < 0.:
+                return None
+            if mode == "bounded_recovery" and 0. < x <= .02:
+                forward_stop = float(policy["forward_stop_back_m"])
+                if not .015 <= forward_stop <= .03 or back <= forward_stop:
+                    return "Initial-position forward boundary reached"
+                return None
+            return "Only minimum-level retreat is permitted"
+    except (KeyError, TypeError, ValueError):
+        return "Retreat permission is incomplete"
+    return None
+
+
 class LocalDrive:
     def __init__(self, args):
         import rclpy
@@ -102,6 +141,8 @@ class LocalDrive:
     def publish(self, x=0., y=0.):
         if self.publisher is None:
             return
+        if x != 0. or y != 0.:
+            self.require_motion_permission(x, y)
         msg = self.Twist(); msg.linear.x=x; msg.linear.y=y
         self.publisher.publish(msg)
         self.commands.append(dict(monotonic=time.monotonic(), normalized_x=x, normalized_y=y))
@@ -127,9 +168,22 @@ class LocalDrive:
         return dict(allow_motion=values[0].bool_value, command_timeout_s=values[1].double_value,
                     max_normalized_command=values[2].double_value)
 
+    def require_motion_permission(self, x=0., y=0., *, enabling=False):
+        if not MOTION_INHIBIT.exists():
+            return
+        try:
+            policy = json.loads(MOTION_INHIBIT.read_text())
+        except (OSError, ValueError):
+            raise RuntimeError("Vehicle motion inhibited: unreadable motion policy")
+        error = motion_policy_error(policy, getattr(self, "current", None), x, y, time.time(), enabling=enabling)
+        if error:
+            raise RuntimeError(error)
+        if time.monotonic()-self.received > .25:
+            raise RuntimeError("Retreat odometry is stale")
+
     def enable(self, enabled):
-        if enabled and MOTION_INHIBIT.exists():
-            raise RuntimeError("Vehicle motion inhibited after reported collision: "+str(MOTION_INHIBIT))
+        if enabled:
+            self.require_motion_permission(enabling=True)
         request = self.SetParameters.Request()
         request.parameters = [self.Parameter(name="allow_motion", value=self.ParameterValue(
             type=self.ParameterType.PARAMETER_BOOL, bool_value=enabled))]
@@ -160,8 +214,7 @@ class LocalDrive:
         raise RuntimeError("Stationary feedback not confirmed")
 
     def pulse(self, x, y, duration, stopped_before=None, stop_after_m=None, velocity_limit=.18):
-        if MOTION_INHIBIT.exists():
-            raise RuntimeError("Vehicle motion inhibited after reported collision")
+        self.require_motion_permission(x, y)
         self.lease_check()
         before = self.stopped(send_zero=True) if stopped_before is None else dict(stopped_before)
         if (time.monotonic()-self.received > .25 or math.hypot(self.current["vx"], self.current["vy"]) > .003

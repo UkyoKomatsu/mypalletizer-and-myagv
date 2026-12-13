@@ -23,6 +23,7 @@ from angle_geometry import base_transform, body_displacement, camera_orbit, orbi
 
 REPO = Path(__file__).resolve().parents[1]
 COLLISION_INHIBIT = REPO/"ROS2/.angle-runtime/collision_inhibit.json"
+CURRENT_SETUP = REPO/"ROS2/.angle-runtime/current_setup.json"
 
 
 class AgvMotionError(RuntimeError):
@@ -333,6 +334,8 @@ def make_reference(args):
                          setup_gravity=gravity, color=args.color, shape=args.shape,
                          agv_origin=agv_state["origin"], agv_origin_file=agv.origin,
                          note="Setup target aims the orbit only; trial grasp targets come from the angled survey.")
+        if CURRENT_SETUP.exists():
+            reference["setup_id"] = json.loads(CURRENT_SETUP.read_text(encoding="utf-8"))["setup_id"]
         after_agv = agv.call("inspect")
         change = base_transform(agv_state["origin"], after_agv["current"], 0., [0., 0., 0.])
         if np.linalg.norm(change[:3, 3]) > 1. or abs(after_agv["current"]["yaw"]-agv_state["origin"]["yaw"]) > math.radians(.1):
@@ -343,6 +346,10 @@ def make_reference(args):
 
 def read_reference(args):
     reference = json.loads(args.reference.read_text(encoding="utf-8"))
+    if CURRENT_SETUP.exists():
+        setup = json.loads(CURRENT_SETUP.read_text(encoding="utf-8"))
+        if reference.get("setup_id") != setup["setup_id"]:
+            raise ValueError("Reference belongs to an old setup; register a new reference at the user-declared initial position")
     if (not math.isclose(reference["distance_mm"], args.distance_mm)
             or reference["color"] != args.color or reference["shape"] != args.shape):
         raise ValueError("Reference distance, colour or shape differs from this run")
