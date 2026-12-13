@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import signal
+import select
 import sys
 import threading
 import time
@@ -46,13 +47,34 @@ class LocalDrive:
         self.get_client = self.node.create_client(GetParameters, self.prefix+"/myagv_odometry_node/get_parameters")
         self.set_client = self.node.create_client(SetParameters, self.prefix+"/myagv_odometry_node/set_parameters")
         self.args, self.lease, self.lease_closed = args, time.monotonic(), False
+        self.lease_stop = threading.Event()
+        self.lease_thread = None
         if args.lease_stdin:
             def renew():
-                for line in sys.stdin:
-                    if line.strip() == "HEARTBEAT":
-                        self.lease = time.monotonic()
-                self.lease_closed = True
-            threading.Thread(target=renew, daemon=True).start()
+                # Do not hold Python's buffered stdin lock while exiting: the
+                # gateway keeps the pipe open until this process has exited.
+                pending = b""
+                descriptor = sys.stdin.fileno()
+                try:
+                    while not self.lease_stop.is_set():
+                        if not select.select([descriptor], [], [], .05)[0]:
+                            continue
+                        data = os.read(descriptor, 1024)
+                        if not data:
+                            self.lease_closed = True
+                            return
+                        pending += data
+                        while b"\n" in pending:
+                            line, pending = pending.split(b"\n", 1)
+                            if line.strip() == b"HEARTBEAT":
+                                self.lease = time.monotonic()
+                        if len(pending) > 1024:
+                            self.lease_closed = True
+                            return
+                except OSError:
+                    self.lease_closed = True
+            self.lease_thread = threading.Thread(target=renew, daemon=True)
+            self.lease_thread.start()
 
     def receive(self, message):
         p, q, v = message.pose.pose.position, message.pose.pose.orientation, message.twist.twist
@@ -279,6 +301,9 @@ def main():
                     result["driver_after"]=drive.driver_info()
                 except Exception as exc:result.update(ok=False,stop_error=str(exc),stop_confirmed=False)
             result.update(trajectory=drive.trajectory,commands=drive.commands,pulses=drive.pulses)
+            drive.lease_stop.set()
+            if drive.lease_thread is not None:
+                drive.lease_thread.join(timeout=.2)
             drive.node.destroy_node();drive.ros.shutdown()
         a.origin.with_suffix(".last.json").write_text(json.dumps(result,indent=2))
         print("AGV_RESULT "+json.dumps(result),flush=True)

@@ -375,7 +375,7 @@ def preflight(args):
         report["errors"].append("Camera: " + str(exc))
     try:
         report["agv"] = DockerAgv(args, uuid.uuid4().hex).call("snapshot")
-        if report["agv"].get("motion_inhibited"):
+        if report["agv"].get("motion_inhibited") and any(abs(a) > 1e-9 for a in args.angles):
             report["errors"].append("AGV motion is inhibited after the recorded real motion fault")
     except Exception as exc:
         report["errors"].append("Docker ROS: " + str(exc))
@@ -454,7 +454,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
                       np.asarray(arm.client.get_angles()), "Angled camera endpoint before AGV motion")
             result["agv_origin"] = departure["origin"]
             write_json(directory / "result.json", result)
-            away = drive.call("move", -retreat/1000., 0.)
+            away = drive.call("inspect") if abs(retreat) < 1e-9 else drive.call("move", -retreat/1000., 0.)
             result["agv_away"] = away
             write_json(directory / "result.json", result)
             current_to_origin = mounting_transform(args, departure["origin"], away["current"])
@@ -497,7 +497,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             arm.measured_linear(zero_pose, zero_pose, floor, "Restore arm before AGV return")
             # The original origin file must remain unchanged for this return.
             drive.origin = result["origin_file"]
-            returned = drive.call("move", 0., 0.)
+            returned = drive.call("inspect") if abs(retreat) < 1e-9 else drive.call("move", 0., 0.)
             result["agv_return"] = returned
             write_json(directory / "result.json", result)
             returned_to_origin = mounting_transform(args, departure["origin"], returned["current"])

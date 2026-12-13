@@ -149,7 +149,7 @@ class DriveTests(unittest.TestCase):
 
 
 class TrialOrderTests(unittest.TestCase):
-    def exercise_trial(self, fail_return=False):
+    def exercise_trial(self, fail_return=False, angle=30.):
         from contextlib import nullcontext
         from arm_controller import rotation_from_rpy, rpy_from_rotation, PickPlan
         events = []
@@ -199,7 +199,9 @@ class TrialOrderTests(unittest.TestCase):
             def __init__(self, *_): pass
             def __enter__(self): return self
             def __exit__(self, *_): pass
-            def down_in_camera(self): return np.array([.5, 0., np.sqrt(.75)])
+            def down_in_camera(self):
+                theta = np.radians(angle)
+                return np.array([np.sin(theta), 0., np.cos(theta)])
 
         def survey(*unused, on_frame):
             events.append("survey")
@@ -223,9 +225,9 @@ class TrialOrderTests(unittest.TestCase):
                     patch.object(experiment, "aggregate"), patch("builtins.input", return_value=""):
                 if fail_return:
                     with self.assertRaisesRegex(RuntimeError, "return failed"):
-                        experiment.trial(args, reference, FakeDrive(), directory, 1, 30.)
+                        experiment.trial(args, reference, FakeDrive(), directory, 1, angle)
                 else:
-                    experiment.trial(args, reference, FakeDrive(), directory, 1, 30.)
+                    experiment.trial(args, reference, FakeDrive(), directory, 1, angle)
             saved = json.loads((directory / "result.json").read_text(encoding="utf-8"))
             return events, saved
 
@@ -242,6 +244,13 @@ class TrialOrderTests(unittest.TestCase):
         self.assertNotIn("close", events)
         self.assertEqual(saved["status"], "failed")
         self.assertIn("return failed", saved["error"])
+
+    def test_zero_degree_trial_never_requests_base_motion(self):
+        events, saved = self.exercise_trial(angle=0.)
+        self.assertNotIn("away", events)
+        self.assertNotIn("return", events)
+        self.assertIn("close", events)
+        self.assertEqual(saved["status"], "grasped")
 
 
 class MeasurementTests(unittest.TestCase):
