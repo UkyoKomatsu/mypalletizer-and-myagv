@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--new-binary", required=True, type=Path)
     parser.add_argument("--verification-report", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--max-normalized-command", type=float, choices=(.01, .02), default=.01)
     args = parser.parse_args()
     if args.report.exists():
         raise ValueError("Choose a new switch report path")
@@ -92,6 +93,7 @@ def main():
         environment = os.environ.copy()
         environment.update(ROS_DOMAIN_ID="0", ROS_LOCALHOST_ONLY="0", RMW_IMPLEMENTATION="rmw_fastrtps_cpp")
         arguments = [str(args.new_binary.resolve()), "--ros-args", "-p", "allow_motion:=false",
+                     "-p", "max_normalized_command:="+str(args.max_normalized_command),
                      "-p", "initial_x_m:="+str(before["x"]), "-p", "initial_y_m:="+str(before["y"]),
                      "-p", "initial_yaw_rad:="+str(before["yaw"])]
         with args.report.with_suffix(".log").open("w") as output:

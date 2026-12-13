@@ -269,7 +269,7 @@ def main():
     try:
         drive=LocalDrive(a)
         info=drive.driver_info()
-        if not 0<info["command_timeout_s"]<=.3 or info["max_normalized_command"]>.01:
+        if not 0<info["command_timeout_s"]<=.3 or info["max_normalized_command"]>.02:
             raise RuntimeError("Safe driver limits differ from verified settings")
         current=drive.stopped()
         if a.command=="snapshot":

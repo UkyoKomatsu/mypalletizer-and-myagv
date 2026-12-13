@@ -28,8 +28,12 @@ def call(args):
                    tolerance=args.tolerance,heading_tolerance_deg=args.heading_tolerance_deg)
         message=String();message.data=json.dumps(value);request_pub.publish(message)
         heartbeat=String();heartbeat.data=request_id
-        deadline=time.monotonic()+(600. if args.command=="move" else 30.);last=0.
+        deadline=time.monotonic()+(600. if args.command=="move" else 30.);last=0.;last_request=time.monotonic()
         while time.monotonic()<deadline and not result:
+            if time.monotonic()-last_request>.5:
+                # Same ID: the server replays completed results and never
+                # starts a second movement for a repeated active request.
+                request_pub.publish(message);last_request=time.monotonic()
             if time.monotonic()-last>.08:
                 heartbeat_pub.publish(heartbeat);last=time.monotonic()
             rclpy.spin_once(node,timeout_sec=.02)
