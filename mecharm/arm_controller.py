@@ -674,17 +674,21 @@ class ArmController:
         return self.send_and_measure_linear(command, expected, minimum_tip_z, stage, vertical_tip_xy=vertical_tip_xy)
 
     def send_and_measure_linear(self, command, expected, minimum_tip_z, stage, *, vertical_tip_xy=None,
-                                 coords_are_tip=False):
-        if coords_are_tip:
+                                 coords_are_tip=False, joint_angles=None):
+        start = monotonic()
+        if joint_angles is not None:
+            self.client.send_angles(joint_angles.tolist(), min(config.MOVE_SPEED, 3), _async=True)
+        elif coords_are_tip:
             self.client.send_coord(3, float(command[2]), min(config.LINEAR_SPEED, 3), _async=True)
         else:
             self.client.send_coords(command.tolist(), config.LINEAR_SPEED, 1, _async=True)
-        start = monotonic()
+        command_elapsed = monotonic()-start
         first = None
         count = 0
         actual = None
         while monotonic() - start < config.MOTION_TIMEOUT_S:
-            self.check_error()
+            if joint_angles is None:
+                self.check_error()
             moving = self.client.is_moving()
             actual = finite_vector(self.client.get_coords(), 6)
             if moving not in (0, 1) or actual is None:
@@ -696,8 +700,9 @@ class ArmController:
             if not hasattr(self, "linear_motion_measurements"):
                 self.linear_motion_measurements = []
             self.linear_motion_measurements.append(dict(
-                stage=stage, elapsed_s=monotonic()-start, moving=moving,
+                stage=stage, elapsed_s=monotonic()-start, command_elapsed_s=command_elapsed, moving=moving,
                 command=command.tolist(), command_uses_tip_reference=coords_are_tip,
+                command_angles=None if joint_angles is None else joint_angles.tolist(),
                 expected_flange_pose=expected.tolist(), actual_flange_pose=actual.tolist(),
                 actual_tip_mm=tip.tolist(), minimum_tip_z_mm=float(minimum_tip_z),
                 vertical_tip_xy=None if vertical_tip_xy is None else np.asarray(vertical_tip_xy).tolist(),
@@ -708,6 +713,8 @@ class ArmController:
                 lateral = np.linalg.norm(tip[:2] - vertical_tip_xy)
                 if lateral > GRASP_POSITION_TOLERANCE_MM:
                     raise ArmError(f"{stage}で爪先が垂直経路から {lateral:.2f} mm 外れました")
+            if joint_angles is not None:
+                self.check_error()
             if (moving == 0 and np.linalg.norm(actual[:3] - expected[:3]) <= 12
                     and orientation_error(actual[3:], expected[3:]) <= MAX_ORIENTATION_CORRECTION_DEG):
                 if (first is None or np.linalg.norm(actual[:3] - first[:3]) > .5
@@ -721,6 +728,41 @@ class ArmController:
             sleep(.1)
         last = "" if actual is None else f"（最後の実測 {actual.round(2).tolist()}）"
         raise ArmError(f"{stage}で安定停止を確認できません{last}")
+
+    def measured_joint_descent(self, target, floor, joint_bias):
+        """One joint command, checked nominal geometry and the existing live XY guard."""
+        bias = finite_vector(joint_bias, 6)
+        seed = finite_vector(self.client.get_angles(), 6)
+        actual = finite_vector(self.client.get_coords(), 6)
+        if (bias is None or np.max(np.abs(bias)) > 4. or seed is None or actual is None
+                or self.client.is_moving() != 0):
+            raise ArmError("関節制御の下降前の角度・停止状態・校正値を確認できません")
+        goal = self.gripper_tip(target)
+        start = self.gripper_tip(actual)
+        if (not floor < goal[2] < start[2]
+                or np.linalg.norm(start[:2]-goal[:2]) > GRASP_POSITION_TOLERANCE_MM):
+            raise ArmError("関節制御の下降開始点が垂直経路の許容範囲を外れます")
+        nominal = self.solve(target, seed, "関節制御の垂直下降")
+        command = nominal + bias
+        if limits_exceeded(command, "angles") or np.max(np.abs(command-seed)) > TIP_JOINT_STEP_LIMIT_DEG:
+            raise ArmError("関節制御の下降指令が許容範囲を超えます")
+        lateral = []
+        for fraction in np.linspace(0., 1., 33):
+            pose = finite_vector(self.client.angles_to_coords((seed+fraction*(nominal-seed)).tolist()), 6)
+            if pose is None:
+                raise ArmError("関節制御の下降経路を計算できません")
+            point = self.gripper_tip(pose)
+            error = float(np.linalg.norm(point[:2]-goal[:2]))
+            if (error > GRASP_POSITION_TOLERANCE_MM or point[2] < floor+.5
+                    or point[2] > start[2]+2.):
+                raise ArmError("関節制御の下降経路が垂直方向の許容範囲を外れます")
+            lateral.append(error)
+        if not self.tip_joint_path_above(seed, command-seed, floor, "校正を含む関節下降"):
+            raise ArmError("校正を含む関節下降の高さを確保できません")
+        self.joint_descent_plan = dict(nominal_angles=nominal.tolist(), command_angles=command.tolist(),
+                                      bias_deg=bias.tolist(), model_max_lateral_mm=max(lateral))
+        return self.send_and_measure_linear(target, target, floor, "関節制御の垂直下降",
+                                             vertical_tip_xy=goal[:2], joint_angles=command)
 
     def descend_to_grasp(self, plan, joint_bias=None):
         goal = plan.grasp_pose
@@ -947,7 +989,12 @@ class ArmController:
         if lift_and_stow:
             self.lift_and_stow(plan, bias)
 
-    def pick_centered(self, plan, search_seed, floor, *, lift_and_stow=True):
+    def pick_centered(self, plan, search_seed, floor, *, lift_and_stow=True, descent_mode="tool-z"):
+        if descent_mode not in ("tool-z", "joint"):
+            raise ValueError("Unknown descent mode")
+        descent_bias = required_vector("CENTER_DESCENT_JOINT_BIAS_DEG", 6) if descent_mode == "joint" else None
+        if descent_bias is not None and np.max(np.abs(descent_bias)) > 4.:
+            raise ValueError("下降時の関節校正値を確認してください")
         self.grasp_measurements = []
         expected = plan.approach_pose
         goal_tip = self.gripper_tip(plan.grasp_pose)
@@ -981,9 +1028,13 @@ class ArmController:
         if not floor < commanded_tip[2] < tip[2]:
             raise ArmError("校正を含めた垂直下降の高さが範囲外です")
         command = self.flange_for_tip(commanded_tip, above[3:])
-        print("爪先の XY と向きを保ち、Z だけを 1 回の指令で下げます", flush=True)
-        self.measured_linear(command, command, floor, "爪先の垂直下降", vertical_tip_xy=goal_tip[:2],
-                             use_tip_reference=True)
+        if descent_mode == "joint":
+            print("経路を計算した関節角へ 1 回の指令で下降します", flush=True)
+            self.measured_joint_descent(plan.grasp_pose, floor, descent_bias)
+        else:
+            print("爪先の XY と向きを保ち、Z だけを 1 回の指令で下げます", flush=True)
+            self.measured_linear(command, command, floor, "爪先の垂直下降", vertical_tip_xy=goal_tip[:2],
+                                 use_tip_reference=True)
         actual = self.stopped_tip_pose(floor, "爪を閉じる前")
         contact = self.gripper_tip(actual)
         error = contact - goal_tip
@@ -999,6 +1050,7 @@ class ArmController:
         if lift_and_stow:
             self.lift_and_stow(plan)
         return dict(tip_mm=contact.tolist(), target_tip_mm=goal_tip.tolist(),
+                    descent_mode=descent_mode,
                     target_error_mm=error.tolist(), orientation_error_deg=float(angle),
                     gripper_value=self.client.get_gripper_value(config.GRIPPER_TYPE))
 

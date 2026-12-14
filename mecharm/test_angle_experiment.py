@@ -150,14 +150,20 @@ class DriveTests(unittest.TestCase):
         def move(command, expected, floor, stage, **kwargs):
             commands.append((command.copy(), floor, kwargs))
             poses[0] = expected.copy()
+        def retract(point,rpy,floor,stage,**kwargs):
+            target=np.r_[point,rpy]
+            commands.append((target.copy(),floor,dict(joint_retraction=True)))
+            poses[0]=target.copy()
+            return target,np.zeros(6)
         arm = SimpleNamespace(client=client, gripper_tip=lambda pose:pose[:3],
-                              measured_linear=move, check_linear_path=lambda *args:None)
+                              measured_linear=move, move_tip_level=retract,
+                              check_linear_path=lambda *args:None)
         reference = np.array([20.,0.,100.,0.,0.,0.])
         with patch.object(experiment.config,'GRIPPER_OPEN_VALUE',100):
             result = experiment.reset_open_gripper(arm,reference,0.,lambda _:poses[0].copy())
         self.assertEqual(len(commands),2)
-        np.testing.assert_allclose(commands[0][0][:3],[0.,0.,35.])
-        self.assertTrue(commands[0][2]['use_tip_reference'])
+        np.testing.assert_allclose(commands[0][0][:3],[0.,0.,45.])
+        self.assertTrue(commands[0][2]['joint_retraction'])
         np.testing.assert_allclose(commands[1][0],reference)
         self.assertIn('returned_pose',result)
 
@@ -420,6 +426,45 @@ class TrialOrderTests(unittest.TestCase):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_stopped_samples_do_not_imply_observed_motion(self):
+        result=experiment.motion_sampling_summary([
+            dict(stage='descent',elapsed_s=t,moving=0) for t in [1.1,1.3,1.5]])['descent']
+        self.assertEqual(result['moving_samples'],0)
+        self.assertEqual(result['samples'],3)
+        self.assertAlmostEqual(result['first_sample_delay_s'],1.1)
+
+    def test_joint_descent_rejects_model_drift_and_invalid_calibration(self):
+        from arm_controller import ArmController,ArmError
+        arm=ArmController.__new__(ArmController)
+        arm.client=SimpleNamespace(get_angles=lambda:[0.]*6,
+            get_coords=lambda:[0.,0.,100.,180.,0.,0.],is_moving=lambda:0,
+            angles_to_coords=lambda q:[4.,0.,100.-50.*q[1],180.,0.,0.])
+        arm.gripper_tip=lambda pose:pose[:3]
+        arm.solve=lambda *args:np.array([0.,1.,0.,0.,0.,0.])
+        arm.tip_joint_path_above=lambda *args:True
+        arm.send_and_measure_linear=Mock()
+        target=np.array([0.,0.,50.,180.,0.,0.])
+        with self.assertRaises(ArmError):arm.measured_joint_descent(target,0.,[5.,0.,0.,0.,0.,0.])
+        with self.assertRaisesRegex(ArmError,'下降経路'):arm.measured_joint_descent(target,0.,np.zeros(6))
+        arm.send_and_measure_linear.assert_not_called()
+        arm.client.angles_to_coords=lambda q:[0.,0.,100.-50.*q[1],180.,0.,0.]
+        arm.measured_joint_descent(target,0.,np.zeros(6))
+        np.testing.assert_allclose(arm.send_and_measure_linear.call_args.kwargs['joint_angles'],[0.,1.,0.,0.,0.,0.])
+        self.assertEqual(arm.joint_descent_plan['model_max_lateral_mm'],0.)
+
+    def test_joint_command_uses_same_live_guard_without_cartesian_command(self):
+        from arm_controller import ArmController,ArmError
+        arm=ArmController.__new__(ArmController)
+        arm.client=SimpleNamespace(send_angles=Mock(),send_coords=Mock(),
+            is_moving=lambda:0,get_coords=lambda:[5.8,0.,50.,180.,0.,0.])
+        arm.check_error=lambda:None;arm.gripper_tip=lambda pose:pose[:3]
+        goal=np.array([0.,0.,50.,180.,0.,0.]);angles=np.zeros(6)
+        with self.assertRaisesRegex(ArmError,'5.80'):
+            arm.send_and_measure_linear(goal,goal,0.,'joint probe',vertical_tip_xy=np.zeros(2),joint_angles=angles)
+        arm.client.send_angles.assert_called_once()
+        arm.client.send_coords.assert_not_called()
+        self.assertEqual(arm.linear_motion_measurements[-1]['command_angles'],[0.]*6)
+
     def test_vertical_guard_saves_the_sample_that_triggered_stop(self):
         from arm_controller import ArmController,ArmError
         arm=ArmController.__new__(ArmController)

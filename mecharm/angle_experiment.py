@@ -460,25 +460,41 @@ def reset_open_gripper(arm, zero_pose, target_height, stable):
     tip = arm.gripper_tip(start)
     floor = target_height + 20.
     report = dict(start_pose=start.tolist(), minimum_tip_z_mm=floor)
+    arm.last_reset_measurement = report
     if tip[2] < floor + 5.:
-        travel = max(40., floor+15.-tip[2])
+        # The coarse Cartesian stop accepts 12 mm of position error. Keep
+        # enough height margin to satisfy clearance even at that limit.
+        travel = max(50., floor+25.-tip[2])
         if travel > 60.:
             raise ArmError("次試行への退避距離が確認済みの範囲を超えます")
-        upward = start.copy()
-        upward[2] += travel
-        arm.measured_linear(upward, upward, tip[2]-2., "開いた爪の上方退避",
-                            use_tip_reference=True)
-        raised = stable(arm)
+        point = tip.copy()
+        point[2] += travel
+        raised, _ = arm.move_tip_level(point, start[3:], tip[2]-2., "開いた爪の上方退避",
+                                      horizontal_limit=8., height_limit=6., angle_limit=5., attempts=3)
         raised_tip = arm.gripper_tip(raised)
+        report.update(raised_pose=raised.tolist(), raised_tip_mm=raised_tip.tolist(),
+                      lateral_shift_mm=float(np.linalg.norm(raised_tip[:2]-tip[:2])))
         if raised_tip[2] < floor+5. or np.linalg.norm(raised_tip[:2]-tip[:2]) > 8.:
             raise ArmError("次試行への上方退避の高さ・横ずれを確認できません")
-        report["raised_pose"] = raised.tolist()
     if arm.gripper_tip(zero_pose)[2] < floor+5.:
         raise ArmError("次試行のサーチ姿勢に高さの余裕がありません")
     arm.check_linear_path(zero_pose, "次試行のサーチへの復帰")
     arm.measured_linear(zero_pose, zero_pose, floor, "次試行のサーチへの復帰")
     report.update(returned_pose=stable(arm).tolist(), elapsed_s=time.monotonic()-started)
     return report
+
+
+def motion_sampling_summary(records):
+    groups = {}
+    for row in records:
+        groups.setdefault(row["stage"], []).append(row)
+    result = {}
+    for stage, rows in groups.items():
+        times = [r["elapsed_s"] for r in rows]
+        result[stage] = dict(samples=len(rows), moving_samples=sum(r["moving"] == 1 for r in rows),
+            first_sample_delay_s=times[0], max_sample_gap_s=max([0.]+[b-a for a,b in zip(times,times[1:])]),
+            command_elapsed_s=rows[0].get("command_elapsed_s"))
+    return result
 
 
 def trial(args, reference, drive, directory, index, angle, *, baseline_registration=False):
@@ -489,6 +505,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
     Arm, rotation, rpy, _, _, stable = hardware()
     retreat, dz = orbit_offset(args.distance_mm, angle)
     result = dict(trial=index, angle_deg=angle, status="started", retreat_mm=retreat,
+                  descent_mode=getattr(args,"descent_mode","tool-z"),
                   camera_height_change_mm=dz, arm_origin_agv_mm=args.arm_origin_agv_mm,
                   mounting_origin_unmeasured=args.arm_origin_agv_mm is None,
                   origin_file=drive.origin, is_baseline=baseline_registration)
@@ -603,9 +620,13 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
                           common_grasp_start_angles=home_seed,
                           plan=asdict(plan), capture_to_return=capture_to_return)
             write_json(directory / "result.json", result)
-            result["grasp_motion"] = arm.pick_centered(plan, home_seed, floor_return, lift_and_stow=False)
+            result["grasp_motion"] = arm.pick_centered(plan, home_seed, floor_return, lift_and_stow=False,
+                                                     descent_mode=getattr(args,"descent_mode","tool-z"))
             result["grasp_measurements"] = getattr(arm, "grasp_measurements", [])
             result["linear_motion_measurements"] = getattr(arm, "linear_motion_measurements", [])
+            result["motion_sampling"] = motion_sampling_summary(result["linear_motion_measurements"])
+            if hasattr(arm,"joint_descent_plan"):
+                result["joint_descent_plan"] = arm.joint_descent_plan
             result["status"] = "grasped_image_unmeasurable"
             try:
                 result["grasp_image"] = capture_grasp(args, directory)
@@ -652,6 +673,11 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
         result["survey_last_frame"] = recorder.last
         result["grasp_measurements"] = getattr(arm, "grasp_measurements", [])
         result["linear_motion_measurements"] = getattr(arm, "linear_motion_measurements", [])
+        result["motion_sampling"] = motion_sampling_summary(result["linear_motion_measurements"])
+        if hasattr(arm,"joint_descent_plan"):
+            result["joint_descent_plan"] = arm.joint_descent_plan
+        if hasattr(arm, "last_reset_measurement"):
+            result["reset_motion"] = arm.last_reset_measurement
         write_json(directory / "result.json", result)
         aggregate(args.output)
         # Do not drive home blindly after a camera/arm/odometry failure.
@@ -667,6 +693,10 @@ def run(args):
         return preflight(args)
     reference = read_reference(args)
     resuming = getattr(args, "resume", False)
+    if resuming and (args.output / "experiment.json").exists():
+        prior = json.loads((args.output / "experiment.json").read_text(encoding="utf-8"))
+        if prior["arguments"].get("descent_mode","tool-z") != getattr(args,"descent_mode","tool-z"):
+            raise ValueError("Descent mode changed; use a new output directory")
     if (args.output / "experiment.json").exists() and not resuming:
         raise ValueError("Output already contains an experiment; choose a new directory or --resume")
     # Check streams, odometry and every requested endpoint before any motion.
@@ -734,6 +764,8 @@ def main(argv=None):
     parser.add_argument("--color", choices=config.TARGET_COLORS, default=config.TARGET_COLOR)
     parser.add_argument("--shape", choices=config.TARGET_SHAPES, default=config.TARGET_SHAPE)
     parser.add_argument("--grasp-depth-mm", type=float, default=8.)
+    parser.add_argument("--descent-mode", choices=("tool-z","joint"), default="tool-z")
+    parser.add_argument("--descent-joint-bias-deg", nargs=6, type=float)
     parser.add_argument("--agv-speed", type=float, default=.01)
     parser.add_argument("--agv-tolerance-mm", type=float, default=5.)
     parser.add_argument("--agv-heading-tolerance-deg", type=float, default=5.)
@@ -767,6 +799,11 @@ def main(argv=None):
                 or (args.arm_origin_agv_mm is not None and not np.isfinite(args.arm_origin_agv_mm).all())):
             raise ValueError("Invalid trial count, depth, AGV speed or angle tolerance")
         config.GRASP_TIP_DEPTH_MM = args.grasp_depth_mm
+        if args.descent_mode == "joint":
+            if (args.descent_joint_bias_deg is None or not np.isfinite(args.descent_joint_bias_deg).all()
+                    or np.max(np.abs(args.descent_joint_bias_deg)) > 4.):
+                raise ValueError("Joint descent requires six verified bias values within +/-4 degrees")
+            config.CENTER_DESCENT_JOINT_BIAS_DEG = args.descent_joint_bias_deg
         args.output = args.output.resolve()
         args.output.mkdir(parents=True, exist_ok=True)
         if args.command == "geometry":
