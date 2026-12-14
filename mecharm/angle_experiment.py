@@ -695,7 +695,7 @@ def run(args):
     resuming = getattr(args, "resume", False)
     if resuming and (args.output / "experiment.json").exists():
         prior = json.loads((args.output / "experiment.json").read_text(encoding="utf-8"))
-        if prior["arguments"].get("descent_mode","tool-z") != getattr(args,"descent_mode","tool-z"):
+        if prior.get("arguments", {}).get("descent_mode","tool-z") != getattr(args,"descent_mode","tool-z"):
             raise ValueError("Descent mode changed; use a new output directory")
     if (args.output / "experiment.json").exists() and not resuming:
         raise ValueError("Output already contains an experiment; choose a new directory or --resume")

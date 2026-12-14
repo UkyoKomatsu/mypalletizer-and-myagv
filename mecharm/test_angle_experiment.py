@@ -274,6 +274,18 @@ class DriveTests(unittest.TestCase):
 
 
 class TrialOrderTests(unittest.TestCase):
+    def test_resume_cannot_mix_descent_modes(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            experiment.write_json(root/'experiment.json',dict(arguments=dict(descent_mode='tool-z')))
+            args=SimpleNamespace(execute=True,resume=True,output=root,descent_mode='joint')
+            with patch.object(experiment,'COLLISION_INHIBIT',root/'absent'), \
+                    patch.object(experiment,'read_reference',return_value={}), \
+                    patch.object(experiment,'preflight') as preflight:
+                with self.assertRaisesRegex(ValueError,'Descent mode changed'):
+                    experiment.run(args)
+                preflight.assert_not_called()
+
     def test_resume_preserves_failed_trial_and_continues_count(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
