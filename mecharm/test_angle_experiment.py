@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 import numpy as np
 
@@ -143,6 +143,31 @@ class GeometryTests(unittest.TestCase):
 
 
 class DriveTests(unittest.TestCase):
+    def test_docker_read_and_cancel_use_same_selected_middleware(self):
+        args = SimpleNamespace(container='test', docker_repo='/repo', agv_speed=.01,
+                               ros_rmw='rmw_cyclonedds_cpp',
+                               cyclonedds_uri='file:///tmp/peers.xml')
+        drive = experiment.DockerAgv(args, 'transport-test')
+        process = Mock()
+        process.communicate.side_effect = [KeyboardInterrupt(), ('', '')]
+        with patch.object(experiment.subprocess, 'Popen', return_value=process) as launch, \
+                patch.object(experiment.subprocess, 'run') as cancel:
+            with self.assertRaises(KeyboardInterrupt):
+                drive.call('snapshot')
+        started = launch.call_args.args[0]
+        stopped = cancel.call_args.args[0]
+        for cmd in (started, stopped):
+            self.assertIn('RMW_IMPLEMENTATION=rmw_cyclonedds_cpp', cmd)
+            self.assertIn('CYCLONEDDS_URI=file:///tmp/peers.xml', cmd)
+        self.assertIn('cancel', stopped)
+        process.kill.assert_called_once()
+
+    def test_legacy_docker_arguments_keep_fastdds_default(self):
+        args = SimpleNamespace(container='test')
+        self.assertEqual(experiment.DockerAgv(args, 'test').docker_exec('python3'),
+                         ['docker', 'exec', '-e', 'RMW_IMPLEMENTATION=rmw_fastrtps_cpp',
+                          'test', 'python3'])
+
     def test_target_uses_starting_heading(self):
         target = agv.target_position(odom(2., 3., np.pi/2), -.15, 0.)
         np.testing.assert_allclose(target, [2., 2.85])

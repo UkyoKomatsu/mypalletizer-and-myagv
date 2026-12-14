@@ -56,30 +56,36 @@ class DockerAgv:
         self.args = args
         self.origin = "/tmp/lego-angle/" + run_id + "/origin.json"
 
+    def docker_exec(self, *command):
+        cmd = ["docker", "exec", "-e", "RMW_IMPLEMENTATION=" +
+               getattr(self.args, "ros_rmw", "rmw_fastrtps_cpp")]
+        cyclone_uri = getattr(self.args, "cyclonedds_uri", None)
+        if cyclone_uri:
+            cmd.extend(["-e", "CYCLONEDDS_URI=" + cyclone_uri])
+        return cmd + [self.args.container, *command]
+
     def call(self, command, x=0., y=0.):
         # No shell interpolation of user-supplied values. Source only fixed paths.
         script = ('source /opt/ros/galactic/setup.bash; '
                   'if [ -f /root/colcon_ws/install/setup.bash ]; then '
                   'source /root/colcon_ws/install/setup.bash; fi; '
                   'exec python3 "$@"')
-        cmd = ["docker", "exec", "-e", "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
-               self.args.container, "bash", "-lc", script, "angle-agv",
+        cmd = self.docker_exec("bash", "-lc", script, "angle-agv",
                self.args.docker_repo + "/ROS2/agv_distance.py", command,
                "--origin", self.origin, "--x-m", str(x), "--y-m", str(y),
                "--speed", str(self.args.agv_speed),
                "--tolerance", str(getattr(self.args, "agv_tolerance_mm", 5.)/1000.),
                "--heading-tolerance-deg", str(getattr(self.args, "agv_heading_tolerance_deg", 5.)),
-               "--cross-track-tolerance", str(getattr(self.args,"agv_cross_track_mm",20.)/1000.)]
+               "--cross-track-tolerance", str(getattr(self.args,"agv_cross_track_mm",20.)/1000.))
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, encoding="utf-8", errors="replace")
         try:
             stdout, stderr = process.communicate(timeout=660 if command=="move" else 45)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
             # Killing docker exec alone need not kill the controller in the container.
-            subprocess.run(["docker", "exec", "-e", "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
-                            self.args.container, "python3",
+            subprocess.run(self.docker_exec("python3",
                             self.args.docker_repo + "/ROS2/agv_distance.py", "cancel",
-                            "--origin", self.origin], timeout=8, check=False)
+                            "--origin", self.origin), timeout=8, check=False)
             process.kill()
             process.communicate()
             raise
@@ -692,6 +698,9 @@ def main(argv=None):
     parser.add_argument("--range-tolerance-mm", type=float, default=10.)
     parser.add_argument("--container", default="ros2_galactic")
     parser.add_argument("--docker-repo", default="/root/git/mypalletizer-and-myagv")
+    parser.add_argument("--ros-rmw", choices=("rmw_fastrtps_cpp", "rmw_cyclonedds_cpp"),
+                        default="rmw_fastrtps_cpp", help="Match the onboard gateway middleware")
+    parser.add_argument("--cyclonedds-uri", help="CycloneDDS configuration URI inside Docker")
     parser.add_argument("--arm-origin-agv-mm", nargs=3, type=float,
                         default=getattr(config, "ANGLE_ARM_ORIGIN_AGV_MM", None))
     parser.add_argument("--reference", type=Path, default=Path("angle_reference.json"))
