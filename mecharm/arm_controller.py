@@ -762,6 +762,7 @@ class ArmController:
         first = None
         stable_count = 0
         distance = error = None
+        missed = 0
         position_tolerance = (CAMERA_APPROACH_POSITION_TOLERANCE_MM if camera_refines
                               else ALIGNMENT_POSITION_TOLERANCE_MM)
         minimum_tip_z = self.gripper_tip(pose)[2] - CAMERA_APPROACH_HEIGHT_MARGIN_MM if camera_refines else None
@@ -770,7 +771,13 @@ class ArmController:
             moving = self.client.is_moving()
             actual = finite_vector(self.client.get_coords(), 6)
             if moving not in (0, 1) or actual is None:
-                raise ArmError(f"{stage}の停止状態または実測姿勢を取得できません")
+                missed += 1
+                first, stable_count = None, 0
+                if missed >= 3:
+                    raise ArmError(f"{stage}の停止状態または実測姿勢を連続して取得できません")
+                sleep(.1)
+                continue
+            missed = 0
             distance = np.linalg.norm(actual[:3] - pose[:3])
             error = orientation_error(actual[3:], pose[3:])
             if minimum_tip_z is not None and self.gripper_tip(actual)[2] < minimum_tip_z:
@@ -916,6 +923,7 @@ class ArmController:
             raise ArmError("サーチ位置の J1 を読み取れません")
         print("サーチ位置でLEGOの向きに爪を合わせます", flush=True)
         self.client.send_angles(plan.rotation_angles.tolist(), config.MOVE_SPEED, _async=True)
+        sleep(.35)
         tolerance = 3.5 if refine_approach is not None else RPY_TOLERANCE_DEG
         self.confirm_orientation(plan.rotation_pose, "回転後", tolerance=tolerance)
         self.set_gripper(opening=True)

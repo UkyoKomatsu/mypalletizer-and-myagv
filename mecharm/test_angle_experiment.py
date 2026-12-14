@@ -358,6 +358,22 @@ class TrialOrderTests(unittest.TestCase):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_alignment_retries_transient_missing_feedback_but_stops_on_repeated_loss(self):
+        from arm_controller import ArmController,ArmError
+        from unittest.mock import Mock
+        arm=ArmController.__new__(ArmController)
+        pose=np.array([0.,0.,100.,180.,0.,0.]);arm.check_error=lambda:None
+        arm.gripper_tip=lambda p:p[:3]
+        arm.client=SimpleNamespace(is_moving=Mock(side_effect=[-1,0,0,0,0]),get_coords=Mock(return_value=pose))
+        now=[0.]
+        def clock():now[0]+=.2;return now[0]
+        with patch('arm_controller.sleep'),patch('arm_controller.monotonic',side_effect=clock):
+            np.testing.assert_allclose(arm.stopped_alignment_pose(pose,'test'),pose)
+        arm.client.is_moving=Mock(return_value=-1)
+        with patch('arm_controller.sleep'):
+            with self.assertRaises(ArmError):arm.stopped_alignment_pose(pose,'test')
+        self.assertEqual(arm.client.is_moving.call_count,3)
+
     def test_grasp_only_closes_once_without_lift_or_stow(self):
         from arm_controller import ArmController
         from unittest.mock import Mock
