@@ -314,12 +314,12 @@ class TrialOrderTests(unittest.TestCase):
             self.assertEqual(existing.read_bytes(),original)
             self.assertTrue(json.loads((root/"experiment.json").read_text())["original_session"])
 
-    def exercise_trial(self, fail_return=False, angle=30., fail_reset=False):
+    def exercise_trial(self, fail_return=False, angle=30., fail_reset=False, need_level=False):
         from contextlib import nullcontext
         from arm_controller import rotation_from_rpy, rpy_from_rotation, PickPlan
         events = []
         pose = np.array([100., 0., 300., 180., 0., 0.])
-        state = dict(pose=pose.copy())
+        state = dict(pose=pose.copy(),tilt=5. if need_level else angle)
 
         class FakeArm:
             def __init__(self, mode):
@@ -371,13 +371,16 @@ class TrialOrderTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *_): pass
             def down_in_camera(self):
-                theta = np.radians(angle)
+                theta = np.radians(state['tilt'])
                 return np.array([np.sin(theta), 0., np.cos(theta)])
 
         def survey(*unused, on_frame):
             events.append("survey")
             on_frame.last = dict(target=dict(camera_mm=[0., 0., 300.]))
             return pose, pose, 0., 8.
+
+        def level(*unused):
+            events.append('pre_capture_imu_level');state['tilt']=0.
 
         self_test = self
         with TemporaryDirectory() as tmp:
@@ -391,6 +394,7 @@ class TrialOrderTests(unittest.TestCase):
             with patch.object(experiment, "hardware", return_value=(FakeArm, rotation_from_rpy, rpy_from_rotation,
                                                                       FakeCamera, FakeGravity, lambda _: state["pose"])), \
                     patch("center_grasp.survey_center", side_effect=survey), \
+                    patch("lego_hover.level_camera", side_effect=level), \
                     patch("center_grasp.plan_center", return_value=plan), \
                     patch.object(experiment, "capture_grasp", return_value=dict(midpoint_px=[300., 200.])), \
                     patch.object(experiment, "aggregate"), patch("builtins.input", return_value=""):
@@ -435,6 +439,13 @@ class TrialOrderTests(unittest.TestCase):
         self.assertEqual(saved['status'],'grasped')
         self.assertEqual(saved['post_grasp_status'],'failed')
         self.assertEqual(saved['error'],'reset failed')
+
+    def test_zero_leveling_happens_before_the_only_survey(self):
+        events,saved=self.exercise_trial(angle=0.,need_level=True)
+        self.assertLess(events.index('pre_capture_imu_level'),events.index('survey'))
+        self.assertEqual(events.count('survey'),1)
+        self.assertAlmostEqual(saved['pre_level_camera_angle_deg'],5.)
+        self.assertAlmostEqual(saved['measured_angle_deg'],0.)
 
 
 class MeasurementTests(unittest.TestCase):

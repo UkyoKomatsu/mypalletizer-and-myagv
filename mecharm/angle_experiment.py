@@ -500,7 +500,7 @@ def motion_sampling_summary(records):
 def trial(args, reference, drive, directory, index, angle, *, baseline_registration=False):
     from arm_controller import finite_vector, orientation_error
     from center_grasp import survey_center, plan_center
-    from lego_hover import angle_between
+    from lego_hover import angle_between, level_camera
     from main import arm_motion
     Arm, rotation, rpy, _, _, stable = hardware()
     retreat, dz = orbit_offset(args.distance_mm, angle)
@@ -571,6 +571,15 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
                 with Gravity(camera.pipeline.get_active_profile()) as sensor:
                     gravity = sensor.down_in_camera()
                     actual_angle = angle_between([0., 0., 1.], gravity)
+                    if abs(angle) < 1e-9 and actual_angle > args.angle_tolerance_deg:
+                        result["pre_level_camera_angle_deg"] = actual_angle
+                        level_camera(arm, np.asarray(reference["mount"])[:3,:3], sensor, True)
+                        seed = finite_vector(arm.client.get_angles(), 6)
+                        if seed is None:
+                            raise RuntimeError("Cannot read joints after pre-capture IMU leveling")
+                        arm.poses["SEARCH_ANGLES"] = seed
+                        gravity = sensor.down_in_camera()
+                        actual_angle = angle_between([0., 0., 1.], gravity)
             result["measured_angle_deg"] = actual_angle
             result["gravity_camera"] = gravity
             if abs(actual_angle-angle) > args.angle_tolerance_deg:
