@@ -1,5 +1,35 @@
 # 撮影角度と中央把持の実験
 
+## 2026-12-14 再開時の状態
+
+ユーザーは前回の接触箇所を車体と説明し、現在の台との隙間を約70 mmと報告した。
+ユーザーから古い一律禁止エラーの解除を依頼され、PCとDockerチェックアウトの
+`collision_inhibit.json` は解除理由を付けた `collision_inhibit_resolved_*.json` へ保存した。
+車体側の `motion_inhibit.json` とDocker側の走行禁止は維持する。
+アームは手動のサーボ解除後に姿勢が変わっていたため、現在姿勢・サーボ有効状態を
+読み直し、爪の開放を確認し、上方退避と順運動学による経路確認を経てサーチへ戻した。
+以下の古い停止記録は履歴として残し、古い原点を現在の復帰先には使用しない。
+
+ROSの通信設定をDockerと車体で合わせるため、実験CLIに `--ros-rmw` と
+`--cyclonedds-uri` を追加した。読取りと中断時のcancelは同じ設定を使用する。
+今回の車体環境はCycloneDDSだった。Dockerからは到達可能なLANインターフェースと
+車体IPを指定したCycloneDDS設定でsnapshotが成功し、`allow_motion=false` と
+速度ゼロを確認した。設定ファイルのURIはDocker内のパスを渡す。
+サーチ姿勢は実測約13.4°だったため、それを0°として集計せず、IMUから真下の
+撮影姿勢を計算して200 mmの参照を新規登録する。
+撮影前のIMU姿勢合わせでは実測約1.1°まで補正できた。
+0°基準取得の予備試行では、色相の下限20で黄色輪郭が分断され、重心が深度欠測域へ
+移った。保存した84枚の同じ画像を比較すると、下限15では中心11×11画素に
+7点以上の有効深度がある画像が10枚から83枚に増えた。黄色のHSV範囲を
+`H=15..40, S=80..255, V=80..255` に固定して以後の比較を行う。
+この枚数は深度点の存在確認であり、中心の正解率や把持成功率ではない。
+
+```powershell
+python angle_experiment.py reference --distance-mm 200 --angles 0 `
+  --ros-rmw rmw_cyclonedds_cpp --cyclonedds-uri file:///tmp/angle_dec14_cyclone.xml `
+  --arm-origin-agv-mm 110 0 0 --reference angle_reference.json
+```
+
 ## 2026-12-14 単発の把持確認
 
 ユーザーが台との距離を現在約70 mmと報告し、「一回だけLEGOを挟む」と指定した。
