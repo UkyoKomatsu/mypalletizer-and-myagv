@@ -687,8 +687,6 @@ class ArmController:
         count = 0
         actual = None
         while monotonic() - start < config.MOTION_TIMEOUT_S:
-            if joint_angles is None:
-                self.check_error()
             moving = self.client.is_moving()
             actual = finite_vector(self.client.get_coords(), 6)
             if moving not in (0, 1) or actual is None:
@@ -713,8 +711,7 @@ class ArmController:
                 lateral = np.linalg.norm(tip[:2] - vertical_tip_xy)
                 if lateral > GRASP_POSITION_TOLERANCE_MM:
                     raise ArmError(f"{stage}で爪先が垂直経路から {lateral:.2f} mm 外れました")
-            if joint_angles is not None:
-                self.check_error()
+            self.check_error()
             if (moving == 0 and np.linalg.norm(actual[:3] - expected[:3]) <= 12
                     and orientation_error(actual[3:], expected[3:]) <= MAX_ORIENTATION_CORRECTION_DEG):
                 if (first is None or np.linalg.norm(actual[:3] - first[:3]) > .5
