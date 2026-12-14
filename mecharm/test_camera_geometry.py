@@ -8,6 +8,23 @@ import camera_geometry as cg
 
 
 class CameraGeometryTests(unittest.TestCase):
+    def test_imu_retry_preserves_threshold_failure_and_observes_only_after_valid_window(self):
+        import center_grasp as survey
+        from arm_controller import ArmError
+        from unittest.mock import Mock
+        pose=np.zeros(6);target=SimpleNamespace();failures=[]
+        camera=SimpleNamespace(pipeline=SimpleNamespace(get_active_profile=lambda:None),locate=Mock(return_value=target))
+        context=Mock();context.__enter__=Mock(return_value=camera);context.__exit__=Mock(return_value=False)
+        context.pipeline=camera.pipeline;context.locate=camera.locate;context.shape='LEGO_2_4'
+        sensor=Mock();sensor.down_in_camera.side_effect=[ArmError('IMU の加速度が静止時の重力として安定していません'),np.array([0.,0.,1.])]
+        sensor.__enter__=Mock(return_value=sensor);sensor.__exit__=Mock(return_value=False)
+        arm=SimpleNamespace(search_angles=lambda **kwargs:None)
+        recorder=SimpleNamespace(on_imu_failure=lambda *args:failures.append(args))
+        with patch.object(survey,'stable_pose',return_value=pose),patch.object(survey,'GravitySensor',return_value=sensor),patch.object(survey,'sleep'):
+            _,observed,_=survey.observe_center(context,arm,np.zeros(6),on_frame=recorder,max_imu_windows=3)
+        self.assertIs(observed,target);self.assertEqual(len(failures),1)
+        camera.locate.assert_called_once()
+
     def test_stationary_target_fit_and_independent_poses(self):
         rng=np.random.default_rng(13)
         mount=np.eye(4);mount[:3,:3]=Rotation.from_euler('xyz',[9.,-7.,-86.],degrees=True).as_matrix()

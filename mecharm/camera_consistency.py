@@ -129,10 +129,10 @@ def collect(args):
                 sample=dict(index=item['index'],role=item['role'],requested_pose=item['requested_pose'])
                 try:
                     camera=CameraController(args.color,args.shape)
-                    actual,target,gravity=observe_center(camera,arm,seed,on_frame=recorder)
+                    actual,target,gravity=observe_center(camera,arm,seed,on_frame=recorder,max_imu_windows=3)
                     sample.update(status='observed',actual_flange_pose=actual,angles=arm.client.get_angles(),
                         flange_to_base=matrix(actual),camera_mm=target.camera_mm,gravity_camera=gravity,
-                        target=asdict(target),frames=recorder.count)
+                        target=asdict(target),frames=recorder.count,imu_failures=recorder.imu_failures)
                 except ArmError:
                     raise
                 except (RuntimeError,ValueError) as error:

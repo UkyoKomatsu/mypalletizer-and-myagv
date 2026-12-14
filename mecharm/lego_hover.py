@@ -102,7 +102,9 @@ class GravitySensor:
         mean = np.mean(values, axis=0)
         if (not np.isfinite(values).all() or not 8.5 <= np.linalg.norm(mean) <= 11
                 or np.max(np.linalg.norm(values - mean, axis=1)) > 0.5):
-            raise ArmError("IMU の加速度が静止時の重力として安定していません")
+            raise ArmError(f"IMU の加速度が静止時の重力として安定していません"
+                           f"（平均ノルム {np.linalg.norm(mean):.3f} m/s²、"
+                           f"最大変動 {np.max(np.linalg.norm(values-mean,axis=1)):.3f} m/s²）")
         down = -self.rotation @ mean
         return down / np.linalg.norm(down)
 

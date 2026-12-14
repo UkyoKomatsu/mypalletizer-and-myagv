@@ -123,6 +123,11 @@ class FrameRecorder:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.count, self.last = 0, None
+        self.imu_failures = []
+
+    def on_imu_failure(self,attempt,error):
+        self.imu_failures.append(dict(attempt=attempt,error=error))
+        write_json(self.directory/'imu_checks.json',self.imu_failures)
 
     def on_geometry(self,pose,target,gravity,transform):
         from camera_geometry import MODEL

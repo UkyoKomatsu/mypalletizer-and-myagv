@@ -1,6 +1,7 @@
 """サーチ画像と深度から中央把持の目標を確定する。"""
 
 from dataclasses import replace
+from time import sleep
 
 import cv2
 import numpy as np
@@ -114,14 +115,28 @@ def combine_survey(observations, gravity, shape):
                    thickness_mm=float(np.median(thicknesses)))
 
 
-def observe_center(camera, arm, seed, *, on_frame=None):
+def observe_center(camera, arm, seed, *, on_frame=None, max_imu_windows=1):
     """Return the stopped RGB-D observation without any arm-frame correction."""
+    if not isinstance(max_imu_windows,int) or not 1<=max_imu_windows<=5:
+        raise ValueError('IMU retry count must be between one and five')
     pose = stable_pose(arm)
     with camera:
         if on_frame is not None and hasattr(on_frame, "on_profile"):
             on_frame.on_profile(camera.pipeline.get_active_profile())
         with GravitySensor(camera.pipeline.get_active_profile()) as sensor:
-            gravity = sensor.down_in_camera()
+            for attempt in range(max_imu_windows):
+                try:
+                    gravity = sensor.down_in_camera()
+                    break
+                except ArmError as error:
+                    if not str(error).startswith('IMU の加速度'):
+                        raise
+                    if on_frame is not None and hasattr(on_frame,'on_imu_failure'):
+                        on_frame.on_imu_failure(attempt+1,str(error))
+                    if attempt+1==max_imu_windows:
+                        raise
+                    stable_pose(arm)
+                    sleep(.5)
             target = camera.locate(refine=lambda item, depth: top_geometry(item, depth, gravity, camera.shape),
                                    stability_mm=SURVEY_CENTER_SPREAD_MM, sample_count=SURVEY_SAMPLE_COUNT,
                                    combine=lambda items: combine_survey(items, gravity, camera.shape),
