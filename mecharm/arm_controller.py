@@ -910,7 +910,7 @@ class ArmController:
         if not isinstance(opening, int) or opening <= config.GRIPPER_CLOSE_VALUE + GRIPPER_READBACK_TOLERANCE:
             raise ArmError("格納後の開度から LEGO の保持を確認できません")
 
-    def pick(self, plan, *, refine_approach=None):
+    def pick(self, plan, *, refine_approach=None, lift_and_stow=True):
         search_angles = finite_vector(self.client.get_angles(), 6)
         if search_angles is None or self.client.is_moving() != 0:
             raise ArmError("サーチ位置の J1 を読み取れません")
@@ -927,7 +927,8 @@ class ArmController:
             plan, bias = refine_approach(plan)
         bias = self.descend_to_grasp(plan, bias)
         self.set_gripper(opening=False)
-        self.lift_and_stow(plan, bias)
+        if lift_and_stow:
+            self.lift_and_stow(plan, bias)
 
     def pick_centered(self, plan, search_seed, floor, *, lift_and_stow=True):
         self.grasp_measurements = []

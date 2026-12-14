@@ -28,6 +28,7 @@ def parse_args():
             cmd.add_argument("--grasp-flip", action="store_true", help="爪を180°反対に向けて同じ辺を挟む")
         if mode == "execute":
             cmd.add_argument("--camera-refine", action="store_true", help="従来手順で接近画像を使った再補正を行う")
+            cmd.add_argument("--grasp-only", action="store_true", help="爪を閉じた位置で停止し、持ち上げ・格納しない")
     calibration = modes.add_parser("calibrate", help="対応点 CSV からカメラ→ベース変換を計算")
     calibration.add_argument("csv_file")
     return parser.parse_args(sys.argv[1:] or ["observe"])
@@ -137,8 +138,9 @@ def run(args):
                 if args.mode == "execute":
                     arm.search_angles(previous=seed)
                     with arm_motion(arm):
-                        arm.pick_centered(plan, seed, floor)
-                    print("中央の把持と格納位置への移動が完了しました")
+                        arm.pick_centered(plan, seed, floor, lift_and_stow=not getattr(args, "grasp_only", False))
+                    print("中央の把持が完了し、その位置で停止しました" if getattr(args,"grasp_only",False)
+                          else "中央の把持と格納位置への移動が完了しました")
                 return 0
 
             target = observe(camera)
@@ -167,8 +169,9 @@ def run(args):
                         raise ArmError("接近画像による補正には手先カメラの設定と自動把持姿勢が必要です")
                     refine = lambda plan: refine_approach(arm, plan, args.color, args.shape)
                 with arm_motion(arm):
-                    arm.pick(plan, refine_approach=refine)
-                print("把持動作と格納位置への移動が完了しました")
+                    arm.pick(plan, refine_approach=refine, lift_and_stow=not getattr(args,"grasp_only",False))
+                print("把持動作が完了し、その位置で停止しました" if getattr(args,"grasp_only",False)
+                      else "把持動作と格納位置への移動が完了しました")
     except OutOfReach as error:
         print(f"到達不可。{error}", file=sys.stderr)
         return 3

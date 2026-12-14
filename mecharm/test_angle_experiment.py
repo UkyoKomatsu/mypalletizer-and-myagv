@@ -358,6 +358,21 @@ class TrialOrderTests(unittest.TestCase):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_grasp_only_closes_once_without_lift_or_stow(self):
+        from arm_controller import ArmController
+        from unittest.mock import Mock
+        arm=ArmController.__new__(ArmController)
+        arm.client=SimpleNamespace(get_angles=lambda:[0.]*6,is_moving=lambda:0,send_angles=Mock())
+        arm.confirm_orientation=Mock();arm.set_gripper=Mock();arm.move_angles=Mock()
+        arm.descend_to_grasp=Mock(return_value=None);arm.lift_and_stow=Mock()
+        plan=SimpleNamespace(rotation_angles=np.zeros(6),rotation_pose=np.zeros(6),
+            approach_angles=np.zeros(6),approach_pose=np.zeros(6))
+        with patch('arm_controller.sleep'):
+            arm.pick(plan,lift_and_stow=False)
+        self.assertEqual(arm.set_gripper.call_args_list[-1].kwargs,dict(opening=False))
+        self.assertEqual(sum(c.kwargs==dict(opening=False) for c in arm.set_gripper.call_args_list),1)
+        arm.lift_and_stow.assert_not_called()
+
     def test_collision_latch_blocks_motion_before_any_robot_connection(self):
         from arm_controller import ArmController, ArmError
         import arm_controller
