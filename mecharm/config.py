@@ -12,6 +12,8 @@ STOW_ANGLES = 0, 12.91, -25.4, -2.63, 97.29, 0
 # サーチポーズでのカメラ光学座標 → アームのベース座標。4×4、並進は mm。
 # 読み方は README.md の「カメラとグリッパーの校正」を参照。
 CAMERA_TO_BASE = None
+# Validated rigid wrist-camera calibration; None uses the approximate matrix below.
+CAMERA_TO_FLANGE_CALIBRATION_FILE = None
 
 # 手先カメラの光学座標 → フランジ座標。サーチ時のベース差 [30, 0, -37] mm を変換。
 # 回転はサーチ位置でのカメラの向きから概算。
@@ -28,7 +30,7 @@ GRIPPER_TIP_FROM_FLANGE_MM = [0.0, 0.0, 140.0]
 # 装着済みの爪を開いた状態でステレオ測定した、左右の爪先中点の RGB 光学 XYZ [mm]。
 # 爪や後付けパーツを変更したら、接触面の中点に合わせて取り直す。
 GRIPPER_CENTER_IN_COLOR_MM = [2.34, 17.23, 94.09]
-# 中央把持用。今のカメラ・爪・サーチ姿勢で測定した残差をサーチ時から織り込む。
+# Legacy single-pose values retained for old records; unified geometry does not apply them.
 CENTER_SURVEY_OFFSET_MM = [17.456, -7.126, 6.178]
 CENTER_SURVEY_YAW_OFFSET_DEG = 9.465
 CENTER_APPROACH_JOINT_BIAS_DEG = [-1.27, -1.19, -1.38, -0.96, -0.49, 0.56]

@@ -124,6 +124,11 @@ class FrameRecorder:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.count, self.last = 0, None
 
+    def on_geometry(self,pose,target,gravity,transform):
+        from camera_geometry import MODEL
+        write_json(self.directory/'survey_geometry.json',dict(model=MODEL,flange_pose=pose,
+            gravity_camera=gravity,camera_to_base=transform,combined_target=asdict(target)))
+
     def on_profile(self, profile):
         import pyrealsense2 as rs
         device = profile.get_device()
@@ -307,7 +312,7 @@ def aggregate(directory):
 
 
 def make_reference(args):
-    from lego_hover import align_vectors, corrected_camera_rotation
+    from lego_hover import align_vectors
     Arm, rotation, rpy, Camera, Gravity, stable = hardware()
     from arm_controller import rigid_transform
     agv = DockerAgv(args, uuid.uuid4().hex)
@@ -315,7 +320,9 @@ def make_reference(args):
     with Arm("plan") as arm:
         arm.check_ready()
         pose = stable(arm)
-        mount = rigid_transform(config.CAMERA_TO_FLANGE, "CAMERA_TO_FLANGE").copy()
+        if arm.camera_to_flange is None:
+            raise ValueError("Angle experiments require a wrist camera")
+        mount = arm.camera_to_flange.copy()
         camera = Camera(args.color, args.shape)
         recorder = FrameRecorder(args.output / "reference_frames")
         with camera:
@@ -325,17 +332,15 @@ def make_reference(args):
                 target = camera.locate(on_frame=recorder)
         if np.linalg.norm(stable(arm)-pose) > .5:
             raise RuntimeError("Arm moved while acquiring the reference")
-        nominal = rotation(pose[3:]) @ mount[:3, :3]
-        corrected = corrected_camera_rotation(nominal, gravity)
-        mount[:3, :3] = rotation(pose[3:]).T @ corrected
-        actual_camera = pose_matrix(pose, rotation) @ mount
+        actual_camera = arm.camera_at_pose(pose)
         target_point = actual_camera[:3, :3] @ target.camera_mm + actual_camera[:3, 3]
         zero = actual_camera.copy()
-        zero[:3, :3] = align_vectors(corrected[:, 2], np.array([0., 0., -1.])) @ corrected
+        zero[:3, :3] = align_vectors(actual_camera[:3, 2], np.array([0., 0., -1.])) @ actual_camera[:3, :3]
         zero[:3, 3] = target_point + np.array([0., 0., args.distance_mm])
         zero_pose = flange_pose(zero, mount, rpy)
         arm.solve(zero_pose, np.asarray(arm.client.get_angles()), "0-degree reference camera pose")
-        reference = dict(distance_mm=args.distance_mm, zero_camera=zero, mount=mount,
+        from camera_geometry import MODEL
+        reference = dict(camera_model=MODEL,distance_mm=args.distance_mm, zero_camera=zero, mount=mount,
                          zero_flange_pose=zero_pose, setup_pose=pose, setup_target_camera_mm=target.camera_mm,
                          setup_gravity=gravity, color=args.color, shape=args.shape,
                          agv_origin=agv_state["origin"], agv_origin_file=agv.origin,
@@ -356,6 +361,12 @@ def read_reference(args):
         setup = json.loads(CURRENT_SETUP.read_text(encoding="utf-8"))
         if reference.get("setup_id") != setup["setup_id"]:
             raise ValueError("Reference belongs to an old setup; register a new reference at the user-declared initial position")
+    from camera_geometry import MODEL,load_mount
+    if reference.get('camera_model')!=MODEL:
+        raise ValueError('Reference uses the old mixed camera geometry; acquire a new reference')
+    active_mount=load_mount(config.CAMERA_TO_FLANGE,getattr(config,'CAMERA_TO_FLANGE_CALIBRATION_FILE',None))
+    if not np.allclose(reference['mount'],active_mount,atol=1e-7):
+        raise ValueError('Camera calibration changed; acquire a new reference')
     if (not math.isclose(reference["distance_mm"], args.distance_mm)
             or reference["color"] != args.color or reference["shape"] != args.shape):
         raise ValueError("Reference distance, colour or shape differs from this run")

@@ -11,6 +11,7 @@ from pymycobot.error import calibration_parameters
 from pymycobot.robot_info import RobotLimit
 
 import config
+from camera_geometry import camera_to_base, load_mount
 
 
 LIMITS = RobotLimit.robot_limit["MechArmSocket"]
@@ -254,7 +255,8 @@ class ArmController:
             if config.CAMERA_TO_BASE is not None:
                 self.camera_to_base = rigid_transform(config.CAMERA_TO_BASE, "CAMERA_TO_BASE")
             else:
-                self.camera_to_flange = rigid_transform(config.CAMERA_TO_FLANGE, "CAMERA_TO_FLANGE")
+                self.camera_to_flange = load_mount(config.CAMERA_TO_FLANGE,
+                    getattr(config,"CAMERA_TO_FLANGE_CALIBRATION_FILE",None))
             self.grasp_rpy, self.grasp_offset = grasp_parameters()
             if not math.isfinite(config.APPROACH_HEIGHT_MM) or config.APPROACH_HEIGHT_MM <= 0:
                 raise ValueError("APPROACH_HEIGHT_MM に正の値を設定してください")
@@ -358,15 +360,25 @@ class ArmController:
         return actual
 
     def camera_at_search(self):
-        if self.camera_to_flange is None:
-            return self.camera_to_base
         flange = finite_vector(self.client.get_coords(), 6)
         if flange is None:
             raise ArmError("カメラ座標変換に必要なフランジ姿勢を取得できません")
+        return self.camera_at_pose(flange)
+
+    def camera_at_pose(self, flange):
+        if self.camera_to_flange is None:
+            return self.camera_to_base.copy()
         flange_to_base = np.eye(4)
         flange_to_base[:3, :3] = rotation_from_rpy(flange[3:])
         flange_to_base[:3, 3] = flange[:3]
-        return flange_to_base @ self.camera_to_flange
+        return camera_to_base(flange_to_base, self.camera_to_flange)
+
+    def gripper_center_in_camera(self, flange=None):
+        if self.camera_to_flange is not None:
+            return (np.linalg.inv(self.camera_to_flange) @ np.r_[self.gripper_tip_offset,1.])[:3]
+        if flange is None:
+            flange = finite_vector(self.client.get_coords(),6)
+        return (np.linalg.inv(self.camera_to_base) @ np.r_[self.gripper_tip(flange),1.])[:3]
 
     def solve(self, pose, seed, stage):
         invalid = limits_exceeded(pose, "coords")

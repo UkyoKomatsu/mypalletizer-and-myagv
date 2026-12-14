@@ -1,0 +1,64 @@
+"""Offline geometry and calibration tests; no robot or camera connection."""
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+import numpy as np
+from scipy.spatial.transform import Rotation
+import camera_geometry as cg
+
+
+class CameraGeometryTests(unittest.TestCase):
+    def test_stationary_target_fit_and_independent_poses(self):
+        rng=np.random.default_rng(13)
+        mount=np.eye(4);mount[:3,:3]=Rotation.from_euler('xyz',[9.,-7.,-86.],degrees=True).as_matrix()
+        mount[:3,3]=[-24.,5.,44.]
+        target=np.array([170.,30.,-70.])
+        poses=[];points=[]
+        for _ in range(16):
+            pose=np.eye(4);pose[:3,:3]=Rotation.from_euler('xyz',rng.uniform(-.5,.5,3)).as_matrix()
+            pose[:3,3]=rng.uniform([-30,-20,100],[100,100,200])
+            camera=pose@mount
+            points.append((np.linalg.inv(camera)@np.r_[target,1.])[:3]);poses.append(pose)
+        initial=mount.copy();initial[:3,3]+=[8.,-5.,7.]
+        initial[:3,:3]=initial[:3,:3]@Rotation.from_euler('xyz',[3.,-2.,4.],degrees=True).as_matrix()
+        fit=cg.fit_stationary_target(poses[:12],points[:12],initial)
+        fitted=np.asarray(fit['camera_to_flange'])
+        np.testing.assert_allclose(fitted,mount,atol=1e-5)
+        predicted=cg.mapped_points(poses[12:],points[12:],fitted)
+        np.testing.assert_allclose(predicted,np.repeat(target[None],4,axis=0),atol=1e-5)
+        self.assertFalse(fit['validated'])
+
+    def test_translation_only_calibration_is_rejected(self):
+        poses=np.repeat(np.eye(4)[None],8,axis=0)
+        poses[:,:3,3]=np.arange(24).reshape(8,3)
+        points=np.array([100.,20.,200.])-poses[:,:3,3]
+        with self.assertRaisesRegex(ValueError,'degenerate|constrain'):
+            cg.fit_stationary_target(poses,points,np.eye(4))
+
+    def test_survey_uses_shared_transform_without_legacy_offsets(self):
+        import center_grasp as survey
+        from camera_controller import Target
+        transform=np.diag([1.,-1.,-1.,1.]);transform[:3,3]=[100.,20.,200.]
+        target=Target((300,200),np.array([0.,0.,100.]),np.array([[-.1,0.,1.],[.1,0.,1.]]),thickness_mm=20.)
+        arm=SimpleNamespace(camera_at_pose=lambda pose:transform.copy(),grasp_rpy=np.array([-180.,0.,0.]),
+                            grasp_offset=np.array([0.,0.,132.]),grasp_depth_mm=8.)
+        with patch.object(survey,'observe_center',return_value=(np.zeros(6),target,np.array([0.,0.,1.]))), \
+                patch.object(survey.config,'CENTER_SURVEY_OFFSET_MM',[999.,999.,999.]), \
+                patch.object(survey.config,'CENTER_SURVEY_YAW_OFFSET_DEG',999.):
+            _,grasp,_,_=survey.survey_center(SimpleNamespace(shape='LEGO_2_4'),arm,np.zeros(6))
+        np.testing.assert_allclose(grasp[:3],[100.,20.,232.])
+
+    def test_hover_and_arm_share_the_same_mount(self):
+        from arm_controller import ArmController,rotation_from_rpy
+        from lego_hover import hover_goal
+        pose=np.array([100.,30.,190.,178.,10.,90.]);mount=np.eye(4);mount[:3,3]=[-25.,2.,40.]
+        arm=ArmController.__new__(ArmController);arm.camera_to_flange=mount;arm.camera_to_base=None
+        arm.gripper_tip_offset=np.array([0.,0.,140.])
+        transform=arm.camera_at_pose(pose)
+        point=np.array([5.,-8.,210.])
+        base,_,_=hover_goal(pose,mount,point,arm.gripper_tip_offset,30.,down_camera=np.array([.1,0.,.995]))
+        np.testing.assert_allclose(base,transform[:3,:3]@point+transform[:3,3])
+        np.testing.assert_allclose(mount@np.r_[arm.gripper_center_in_camera(),1.],[0.,0.,140.,1.])
+
+
+if __name__=='__main__':unittest.main()

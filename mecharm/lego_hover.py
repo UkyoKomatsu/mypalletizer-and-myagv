@@ -44,10 +44,11 @@ def corrected_camera_rotation(nominal, down_camera):
 
 
 def hover_goal(pose, camera_to_flange, camera_point, tool_tip, clearance, down_camera=None):
+    from camera_geometry import camera_to_base
     flange_rotation = rotation_from_rpy(pose[3:])
-    camera_rotation = corrected_camera_rotation(flange_rotation @ camera_to_flange[:3, :3], down_camera)
-    camera_origin = pose[:3] + flange_rotation @ camera_to_flange[:3, 3]
-    lego_base = camera_origin + camera_rotation @ camera_point
+    flange=np.eye(4);flange[:3,:3]=flange_rotation;flange[:3,3]=pose[:3]
+    transform=camera_to_base(flange,camera_to_flange)
+    lego_base = transform[:3,3]+transform[:3,:3]@camera_point
     tip_target = lego_base - clearance * BASE_DOWN
     flange_target = tip_target - flange_rotation @ tool_tip
     return lego_base, tip_target, np.r_[flange_target, pose[3:]]

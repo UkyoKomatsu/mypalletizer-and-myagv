@@ -12,7 +12,7 @@ from arm_controller import (
     rotation_from_rpy, rpy_from_rotation, wrap,
 )
 from camera_controller import HSV_RANGES
-from lego_hover import GravitySensor, align_vectors, corrected_camera_rotation, stable_pose
+from lego_hover import GravitySensor, align_vectors, stable_pose
 
 
 # この治具を開いた状態で左右の爪先をステレオ測定した値。単位は mm。
@@ -34,7 +34,7 @@ def horizontal_points(pixels, intr, gravity, distance):
     return rays * (distance / (rays @ gravity))[:, None]
 
 
-def locate_near(frame, color, shape, gravity, depth_scale):
+def locate_near(frame, color, shape, gravity, depth_scale, *, gripper_center_camera=None, jaw_axis_camera=None):
     image = np.asanyarray(frame.get_color_frame().get_data())
     depth_frame = frame.get_depth_frame()
     intr = depth_frame.profile.as_video_stream_profile().get_intrinsics()
@@ -63,7 +63,8 @@ def locate_near(frame, color, shape, gravity, depth_scale):
     if min(lengths) <= 0:
         raise TargetNotVisible("接近点の LEGO 輪郭が細すぎます")
     directions = (edges / lengths[:, None]) @ basis.T
-    jaw = JAW_IN_COLOR - gravity * (JAW_IN_COLOR @ gravity)
+    jaw_reference=JAW_IN_COLOR if jaw_axis_camera is None else np.asarray(jaw_axis_camera)
+    jaw = jaw_reference - gravity * (jaw_reference @ gravity)
     jaw_axis = int(np.argmax(np.abs(directions @ jaw)))
     other_axis = (jaw_axis + 1) % 4
     preferred_short = jaw_axis if config.GRIPPER_CLOSE_DIRECTION == "short" else other_axis
@@ -104,10 +105,11 @@ def locate_near(frame, color, shape, gravity, depth_scale):
     desired = np.cross(gravity, axis) if config.GRIPPER_CLOSE_DIRECTION == "short" else axis
     yaw = wrap(np.degrees(np.arctan2(-gravity @ np.cross(jaw, desired), jaw @ desired)),
                180 if shape == "LEGO_2_4" else 90)
-    return center - np.asarray(config.GRIPPER_CENTER_IN_COLOR_MM), yaw
+    gripper_center=config.GRIPPER_CENTER_IN_COLOR_MM if gripper_center_camera is None else gripper_center_camera
+    return center - np.asarray(gripper_center), yaw
 
 
-def measure(color, shape):
+def measure(color, shape, *, gripper_center_camera=None, jaw_axis_camera=None):
     pipeline = rs.pipeline()
     streams = rs.config()
     streams.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
@@ -125,7 +127,8 @@ def measure(color, shape):
                 if index < 8 or not frames.get_color_frame() or not frames.get_depth_frame():
                     continue
                 try:
-                    samples.append(locate_near(frames, color, shape, gravity, scale))
+                    samples.append(locate_near(frames, color, shape, gravity, scale,
+                        gripper_center_camera=gripper_center_camera,jaw_axis_camera=jaw_axis_camera))
                 except TargetNotVisible as error:
                     last_error = error
             if len(samples) < 3:
@@ -174,14 +177,17 @@ def refine_approach(arm, plan, color, shape):
     for attempt in range(5):
         pose = stable_pose(arm)
         try:
-            local_delta, yaw, gravity = measure(color, shape)
+            axis_flange=np.eye(3)[:,0 if config.GRIPPER_CLOSING_AXIS=='x' else 1]
+            local_delta, yaw, gravity = measure(color, shape,
+                gripper_center_camera=arm.gripper_center_in_camera(pose),
+                jaw_axis_camera=arm.camera_to_flange[:3,:3].T@axis_flange)
         except ArmError as error:
             if attempt:
                 raise
             tip = arm.gripper_tip(pose)
             offset = np.array([0., 0., 12.])
             if isinstance(error, OccludedTarget):
-                axis = (rotation_from_rpy(pose[3:]) @ arm.camera_to_flange[:3,:3])[:2, 1]
+                axis = arm.camera_at_pose(pose)[:2, 1]
                 offset[:2] = 22. * axis / np.linalg.norm(axis)
             print("LEGO が見える高さと位置に移って再撮影します", flush=True)
             steps = arm.tip_move_splits(tip + offset, pose[3:])
@@ -192,9 +198,7 @@ def refine_approach(arm, plan, color, shape):
         after = stable_pose(arm)
         if np.linalg.norm(after[:3] - pose[:3]) > .8 or orientation_error(after[3:], pose[3:]) > .7:
             raise ArmError("再検出中にフランジが動きました")
-        rotation = corrected_camera_rotation(
-            rotation_from_rpy(after[3:]) @ arm.camera_to_flange[:3, :3], gravity
-        )
+        rotation = arm.camera_at_pose(after)[:3,:3]
         delta = rotation @ local_delta
         horizontal = np.linalg.norm(delta[:2])
         tip = arm.gripper_tip(after)

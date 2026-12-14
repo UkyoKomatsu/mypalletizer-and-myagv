@@ -11,7 +11,7 @@ from arm_controller import (
     required_vector, rotation_from_rpy, wrap,
 )
 from grasp_feedback import STUD_SPACING_MM, horizontal_points
-from lego_hover import GravitySensor, corrected_camera_rotation, stable_pose
+from lego_hover import GravitySensor, stable_pose
 
 
 TABLE_CLEARANCE_MM = 8.
@@ -114,7 +114,8 @@ def combine_survey(observations, gravity, shape):
                    thickness_mm=float(np.median(thicknesses)))
 
 
-def survey_center(camera, arm, seed, *, on_frame=None):
+def observe_center(camera, arm, seed, *, on_frame=None):
+    """Return the stopped RGB-D observation without any arm-frame correction."""
     pose = stable_pose(arm)
     with camera:
         if on_frame is not None and hasattr(on_frame, "on_profile"):
@@ -130,16 +131,14 @@ def survey_center(camera, arm, seed, *, on_frame=None):
     if np.linalg.norm(after[:3] - pose[:3]) > .5 or orientation_error(after[3:], pose[3:]) > .5:
         raise ArmError("サーチ画像の撮影中にアームの姿勢が変わりました")
 
-    rotation = corrected_camera_rotation(rotation_from_rpy(pose[3:]) @ arm.camera_to_flange[:3, :3], gravity)
-    yaw = config.CENTER_SURVEY_YAW_OFFSET_DEG
-    if not np.isfinite(yaw) or abs(yaw) > 20.:
-        raise ValueError("サーチ姿勢の校正角を確認してください")
-    rotation = rotation_from_rpy([0., 0., yaw]) @ rotation
-    center_in_camera = required_vector("GRIPPER_CENTER_IN_COLOR_MM", 3)
-    transform = np.eye(4)
-    transform[:3, :3] = rotation
-    transform[:3, 3] = (arm.gripper_tip(pose) - rotation @ center_in_camera
-                        + required_vector("CENTER_SURVEY_OFFSET_MM", 3))
+    return pose,target,gravity
+
+
+def survey_center(camera, arm, seed, *, on_frame=None):
+    pose,target,gravity=observe_center(camera,arm,seed,on_frame=on_frame)
+    transform=arm.camera_at_pose(pose)
+    if on_frame is not None and hasattr(on_frame,'on_geometry'):
+        on_frame.on_geometry(pose,target,gravity,transform)
     center, grasp = grasp_geometry(target, transform, arm.grasp_rpy, arm.grasp_offset, camera.shape)
     depth = min(arm.grasp_depth_mm, target.thickness_mm - TABLE_CLEARANCE_MM)
     if depth < 4.:
