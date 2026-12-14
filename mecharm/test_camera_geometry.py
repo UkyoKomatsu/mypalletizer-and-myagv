@@ -8,6 +8,21 @@ import camera_geometry as cg
 
 
 class CameraGeometryTests(unittest.TestCase):
+    def test_measured_camera_translation_uses_search_base_axes(self):
+        # Independent physical contract: at the measurement search pose,
+        # the camera is +43 mm forward and -39 mm down from the flange.
+        import config
+        from arm_controller import ArmController
+        arm=ArmController.__new__(ArmController)
+        arm.camera_to_base=None;arm.camera_to_flange=np.asarray(config.CAMERA_TO_FLANGE)
+        search=np.array([130.5,0.,201.6,-180.,5.19,180.])
+        camera=arm.camera_at_pose(search)
+        np.testing.assert_allclose(camera[:3,3]-search[:3],[43.,0.,-39.],atol=1e-6)
+        # The mount must rotate with J6 rather than retaining a base-frame offset.
+        rotated=search.copy();rotated[5]=90.
+        camera=arm.camera_at_pose(rotated)
+        np.testing.assert_allclose(camera[:3,3]-rotated[:3],[0.,-43.,-39.],atol=1e-6)
+
     def test_unvalidated_wrist_model_blocks_closure_but_allows_opening(self):
         from arm_controller import ArmController,ArmError
         from unittest.mock import Mock
