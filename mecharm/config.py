@@ -26,9 +26,12 @@ CAMERA_TO_FLANGE = [
 ]
 
 # フランジ原点から、爪の先端どうしの中点までの XYZ、mm。フランジ +Z は爪先側。
-GRIPPER_TIP_FROM_FLANGE_MM = [0.0, 0.0, 140.0]
+# 2026-12-14ユーザー実測: 写真①の先端座標原点から、開口時の最下端③まで120 mm。
+# ①と③は工具軸上として扱う。閉口時の寸法は未計測。以前の140 mmを置き換える。
+GRIPPER_TIP_FROM_FLANGE_MM = [0.0, 0.0, 120.0]
 # 装着済みの爪を開いた状態でステレオ測定した、左右の爪先中点の RGB 光学 XYZ [mm]。
 # 爪や後付けパーツを変更したら、接触面の中点に合わせて取り直す。
+# 旧測定の記録。統一後の本処理は取付行列と上の爪先寸法から導出し、この値を併用しない。
 GRIPPER_CENTER_IN_COLOR_MM = [2.34, 17.23, 94.09]
 # Legacy single-pose values retained for old records; unified geometry does not apply them.
 CENTER_SURVEY_OFFSET_MM = [17.456, -7.126, 6.178]
