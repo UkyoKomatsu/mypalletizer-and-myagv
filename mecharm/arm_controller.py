@@ -241,6 +241,8 @@ class ArmController:
         self.mode = mode
         self.camera_to_base = None
         self.camera_to_flange = None
+        self.camera_geometry_validated = False
+        self.validated_camera_mount = None
         names = {
             "search": ("HOME_ANGLES", "SEARCH_ANGLES"),
             "plan": ("SEARCH_ANGLES",),
@@ -257,6 +259,9 @@ class ArmController:
             else:
                 self.camera_to_flange = load_mount(config.CAMERA_TO_FLANGE,
                     getattr(config,"CAMERA_TO_FLANGE_CALIBRATION_FILE",None))
+                self.camera_geometry_validated = getattr(config,"CAMERA_TO_FLANGE_CALIBRATION_FILE",None) is not None
+                if self.camera_geometry_validated:
+                    self.validated_camera_mount = self.camera_to_flange.copy()
             self.grasp_rpy, self.grasp_offset = grasp_parameters()
             if not math.isfinite(config.APPROACH_HEIGHT_MM) or config.APPROACH_HEIGHT_MM <= 0:
                 raise ValueError("APPROACH_HEIGHT_MM に正の値を設定してください")
@@ -798,6 +803,11 @@ class ArmController:
         return joint_bias
 
     def set_gripper(self, opening):
+        if not opening and getattr(self,'camera_to_flange',None) is not None:
+            validated=getattr(self,'validated_camera_mount',None)
+            if (not getattr(self,'camera_geometry_validated',False) or validated is None
+                    or not np.allclose(self.camera_to_flange,validated,atol=1e-7)):
+                raise ArmError('手先カメラ変換の姿勢間確認が未完了のため、爪を閉じません')
         target = config.GRIPPER_OPEN_VALUE if opening else config.GRIPPER_CLOSE_VALUE
         self.client.set_gripper_value(target, config.GRIPPER_SPEED, config.GRIPPER_TYPE)
         sleep(0.3)

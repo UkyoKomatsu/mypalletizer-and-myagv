@@ -8,6 +8,22 @@ import camera_geometry as cg
 
 
 class CameraGeometryTests(unittest.TestCase):
+    def test_unvalidated_wrist_model_blocks_closure_but_allows_opening(self):
+        from arm_controller import ArmController,ArmError
+        from unittest.mock import Mock
+        arm=ArmController.__new__(ArmController);arm.camera_to_flange=np.eye(4)
+        arm.camera_geometry_validated=False;arm.validated_camera_mount=None
+        arm.client=SimpleNamespace(set_gripper_value=Mock(),is_gripper_moving=lambda:0,
+                                  get_gripper_value=lambda _:100)
+        arm.check_error=lambda:None
+        with self.assertRaisesRegex(ArmError,'爪を閉じません'):arm.set_gripper(False)
+        arm.client.set_gripper_value.assert_not_called()
+        with patch('arm_controller.sleep'):arm.set_gripper(True)
+        arm.client.set_gripper_value.assert_called_once()
+        arm.camera_geometry_validated=True;arm.validated_camera_mount=np.eye(4)
+        arm.camera_to_flange[0,3]=2.
+        with self.assertRaisesRegex(ArmError,'爪を閉じません'):arm.set_gripper(False)
+
     def test_imu_retry_preserves_threshold_failure_and_observes_only_after_valid_window(self):
         import center_grasp as survey
         from arm_controller import ArmError

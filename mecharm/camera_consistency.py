@@ -9,6 +9,7 @@ from datetime import datetime,timezone
 import json
 from pathlib import Path
 from time import sleep,monotonic
+import subprocess
 import numpy as np
 import config
 from arm_controller import ArmController,ArmError,rotation_from_rpy,wrap
@@ -69,6 +70,30 @@ def plan(args):
     return views
 
 
+def move_camera_pose(arm,pose,floor,stage,on_recovery):
+    from lego_hover import stable_pose
+    for attempt in range(3):
+        seed=np.asarray(arm.client.get_angles());q=arm.solve(pose,seed,stage)
+        for fraction in np.linspace(0.,1.,25):
+            p=np.asarray(arm.client.angles_to_coords((seed+fraction*(q-seed)).tolist()))
+            if p.shape!=(6,) or arm.gripper_tip(p)[2]<floor+1.:
+                raise RuntimeError(stage+' joint path lacks clearance')
+        try:
+            arm.client.send_angles(q.tolist(),5,_async=True);sleep(.35)
+            arm.stopped_tip_pose(floor,stage)
+            arm.move_tip_level(arm.gripper_tip(pose),pose[3:],floor,stage,
+                               horizontal_limit=3.,height_limit=3.,angle_limit=1.5,attempts=4)
+            return
+        except ArmError as error:
+            # Never continue a movement with missing feedback. Stop first and
+            # retry only this specific read failure, in the elevated survey area.
+            if '爪先の移動状態を取得できません' not in str(error):raise
+            arm.stop()
+            stopped=stable_pose(arm)
+            on_recovery(dict(stage=stage,attempt=attempt+1,error=str(error),stopped_pose=stopped.tolist()))
+            if arm.gripper_tip(stopped)[2]<floor+1. or attempt==2:raise
+
+
 def collect(args):
     if not args.execute:raise ValueError('collect needs --execute; use plan for read-only checks')
     views=plan(args)
@@ -81,9 +106,25 @@ def collect(args):
     from lego_hover import stable_pose
     from main import arm_motion
     receipt=args.output/'observations.json'
-    if receipt.exists():raise ValueError('Observation file already exists; choose a fresh directory')
-    data=dict(model=MODEL,time_utc=datetime.now(timezone.utc).isoformat(),samples=[],planned=views,
-              close_commands=0,agv_motion=False,minimum_tip_z_mm=args.minimum_tip_z,status='started')
+    revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=Path(__file__).resolve().parents[1],text=True).strip()
+    if receipt.exists():
+        if not args.resume:raise ValueError('Observation file already exists; choose a fresh directory or --resume')
+        data=json.loads(receipt.read_text(encoding='utf-8'))
+        if (data['model']!=MODEL or data['status'] not in ('failed','interrupted')
+                or data['minimum_tip_z_mm']!=args.minimum_tip_z
+                or len(data['planned'])!=len(views)
+                or any(a['role']!=b['role'] or not np.allclose(a['requested_pose'],b['requested_pose'])
+                       for a,b in zip(data['planned'],views))):
+            raise ValueError('Resume geometry differs from the original dataset')
+        write_json(args.output/('observations_failed_'+datetime.now().strftime('%H%M%S')+'.json'),data)
+        data.setdefault('previous_failures',[]).append(dict(status=data['status'],error=data.get('error'),stage=data.get('stage')))
+        data.pop('error',None);data['status']='started'
+    else:
+        data=dict(model=MODEL,time_utc=datetime.now(timezone.utc).isoformat(),samples=[],planned=views,
+                  close_commands=0,agv_motion=False,minimum_tip_z_mm=args.minimum_tip_z,status='started')
+    data.setdefault('sessions',[]).append(dict(revision=revision,time_utc=datetime.now(timezone.utc).isoformat(),resume=args.resume))
+    completed={s['index'] for s in data['samples']}
+    previous_motion=data.get('linear_motion_measurements',[])
     config.MOVE_SPEED=5;config.LINEAR_SPEED=3;config.MOTION_TIMEOUT_S=60.;config.GRASP_TIP_DEPTH_MM=8.
     write_json(receipt,data)
     try:
@@ -92,13 +133,21 @@ def collect(args):
             from angle_experiment import DockerAgv
             import uuid
             drive=DockerAgv(args,'camera-check-'+uuid.uuid4().hex)
-            data['agv_before']=drive.call('snapshot')
-            if data['agv_before']['driver']['allow_motion'] is not False:
+            before=drive.call('snapshot')
+            if 'agv_before' in data:
+                from angle_geometry import body_displacement
+                shift,yaw=body_displacement(data['agv_before']['current'],before['current'])
+                if np.linalg.norm(shift)>.001 or abs(yaw)>np.radians(.2):
+                    raise RuntimeError('AGV origin changed; do not resume this dataset')
+            else:data['agv_before']=before
+            if before['driver']['allow_motion'] is not False:
                 raise RuntimeError('AGV must remain disabled during the camera calibration')
         with ArmController('execute') as arm,arm_motion(arm):
             arm.check_ready()
             if arm.camera_to_flange is None:raise RuntimeError('Wrist camera required')
-            data['initial_mount']=arm.camera_to_flange.copy();data['initial_pose']=stable_pose(arm)
+            if 'initial_mount' in data and not np.allclose(data['initial_mount'],arm.camera_to_flange):
+                raise RuntimeError('Camera mount changed; do not resume this dataset')
+            data.setdefault('initial_mount',arm.camera_to_flange.copy());data.setdefault('initial_pose',stable_pose(arm))
             if arm.client.is_gripper_moving()!=0 or abs(arm.client.get_gripper_value(1)-100)>5:
                 raise RuntimeError('Jaws must already be open before this test')
             # Initial setup retreat is complete before the stationary-target observations start.
@@ -112,21 +161,20 @@ def collect(args):
             if arm.gripper_tip(stable_pose(arm))[2]<args.minimum_tip_z+10.:
                 raise RuntimeError('Setup retreat did not establish clearance')
             for item in views:
-                if not item['available']:continue
+                if not item['available'] or item['index'] in completed:continue
                 pose=np.asarray(item['requested_pose']);stage='Consistency pose %02d'%item['index']
-                seed=np.asarray(arm.client.get_angles());q=arm.solve(pose,seed,stage)
-                for fraction in np.linspace(0.,1.,25):
-                    p=np.asarray(arm.client.angles_to_coords((seed+fraction*(q-seed)).tolist()))
-                    if p.shape!=(6,) or arm.gripper_tip(p)[2]<args.minimum_tip_z+1.:
-                        raise RuntimeError(stage+' joint path lacks clearance')
                 data['stage']=stage;write_json(receipt,data)
-                arm.client.send_angles(q.tolist(),5,_async=True);sleep(.35)
-                arm.stopped_tip_pose(args.minimum_tip_z,stage)
-                arm.move_tip_level(arm.gripper_tip(pose),pose[3:],args.minimum_tip_z,stage,
-                                   horizontal_limit=3.,height_limit=3.,angle_limit=1.5,attempts=4)
+                def recovery(value):
+                    data.setdefault('read_recoveries',[]).append(value);write_json(receipt,data)
+                    print('STOPPED_READ_RETRY',stage,value['attempt'],flush=True)
+                move_camera_pose(arm,pose,args.minimum_tip_z,stage,recovery)
                 seed=np.asarray(arm.client.get_angles());arm.poses['SEARCH_ANGLES']=seed
-                recorder=FrameRecorder(args.output/('view_%02d'%item['index']))
+                directory=args.output/('view_%02d'%item['index']);attempt=1
+                while directory.exists():
+                    attempt+=1;directory=args.output/('view_%02d_attempt_%02d'%(item['index'],attempt))
+                recorder=FrameRecorder(directory)
                 sample=dict(index=item['index'],role=item['role'],requested_pose=item['requested_pose'])
+                sample['directory']=directory.name
                 try:
                     camera=CameraController(args.color,args.shape)
                     actual,target,gravity=observe_center(camera,arm,seed,on_frame=recorder,max_imu_windows=3)
@@ -154,7 +202,7 @@ def collect(args):
         data['error']=str(error) or type(error).__name__
         raise
     finally:
-        if 'arm' in locals():data['linear_motion_measurements']=getattr(arm,'linear_motion_measurements',[])
+        if 'arm' in locals():data['linear_motion_measurements']=previous_motion+getattr(arm,'linear_motion_measurements',[])
         write_json(receipt,data)
     return data
 
@@ -222,6 +270,7 @@ def main():
     parser.add_argument('--color',default='yellow',choices=config.TARGET_COLORS)
     parser.add_argument('--shape',default='LEGO_2_4',choices=config.TARGET_SHAPES)
     parser.add_argument('--execute',action='store_true')
+    parser.add_argument('--resume',action='store_true')
     parser.add_argument('--agv-check',action='store_true')
     parser.add_argument('--container',default='ros2_galactic')
     parser.add_argument('--docker-repo',default='/root/git/mypalletizer-and-myagv')
