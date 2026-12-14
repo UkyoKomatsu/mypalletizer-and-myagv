@@ -693,6 +693,15 @@ class ArmController:
                 actual = self.flange_for_tip(actual[:3], actual[3:])
             tip = self.gripper_tip(actual)
             tip_z = tip[2]
+            if not hasattr(self, "linear_motion_measurements"):
+                self.linear_motion_measurements = []
+            self.linear_motion_measurements.append(dict(
+                stage=stage, elapsed_s=monotonic()-start, moving=moving,
+                command=command.tolist(), command_uses_tip_reference=coords_are_tip,
+                expected_flange_pose=expected.tolist(), actual_flange_pose=actual.tolist(),
+                actual_tip_mm=tip.tolist(), minimum_tip_z_mm=float(minimum_tip_z),
+                vertical_tip_xy=None if vertical_tip_xy is None else np.asarray(vertical_tip_xy).tolist(),
+                lateral_error_mm=None if vertical_tip_xy is None else float(np.linalg.norm(tip[:2]-vertical_tip_xy))))
             if tip_z < minimum_tip_z:
                 raise ArmError(f"{stage}で爪先が下限を超えました（実測 Z {tip_z:.2f} mm、下限 {minimum_tip_z:.2f} mm）")
             if vertical_tip_xy is not None:

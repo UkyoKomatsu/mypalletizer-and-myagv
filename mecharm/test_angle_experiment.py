@@ -143,6 +143,31 @@ class GeometryTests(unittest.TestCase):
 
 
 class DriveTests(unittest.TestCase):
+    def test_reset_retracts_open_jaws_before_returning_over_table(self):
+        poses = [np.array([0.,0.,-8.,0.,0.,0.])]
+        client = SimpleNamespace(get_gripper_value=lambda _:100, is_gripper_moving=lambda:0)
+        commands = []
+        def move(command, expected, floor, stage, **kwargs):
+            commands.append((command.copy(), floor, kwargs))
+            poses[0] = expected.copy()
+        arm = SimpleNamespace(client=client, gripper_tip=lambda pose:pose[:3],
+                              measured_linear=move, check_linear_path=lambda *args:None)
+        reference = np.array([20.,0.,100.,0.,0.,0.])
+        with patch.object(experiment.config,'GRIPPER_OPEN_VALUE',100):
+            result = experiment.reset_open_gripper(arm,reference,0.,lambda _:poses[0].copy())
+        self.assertEqual(len(commands),2)
+        np.testing.assert_allclose(commands[0][0][:3],[0.,0.,35.])
+        self.assertTrue(commands[0][2]['use_tip_reference'])
+        np.testing.assert_allclose(commands[1][0],reference)
+        self.assertIn('returned_pose',result)
+
+    def test_reset_refuses_closed_jaws_without_motion(self):
+        arm = SimpleNamespace(client=SimpleNamespace(get_gripper_value=lambda _:40,
+                                                     is_gripper_moving=lambda:0))
+        with patch.object(experiment.config,'GRIPPER_OPEN_VALUE',100):
+            with self.assertRaisesRegex(RuntimeError,'爪の開放'):
+                experiment.reset_open_gripper(arm,np.zeros(6),0.,lambda _:self.fail('No motion'))
+
     def test_docker_read_and_cancel_use_same_selected_middleware(self):
         args = SimpleNamespace(container='test', docker_repo='/repo', agv_speed=.01,
                                ros_rmw='rmw_cyclonedds_cpp',
@@ -271,7 +296,7 @@ class TrialOrderTests(unittest.TestCase):
             self.assertEqual(existing.read_bytes(),original)
             self.assertTrue(json.loads((root/"experiment.json").read_text())["original_session"])
 
-    def exercise_trial(self, fail_return=False, angle=30.):
+    def exercise_trial(self, fail_return=False, angle=30., fail_reset=False):
         from contextlib import nullcontext
         from arm_controller import rotation_from_rpy, rpy_from_rotation, PickPlan
         events = []
@@ -281,7 +306,8 @@ class TrialOrderTests(unittest.TestCase):
         class FakeArm:
             def __init__(self, mode):
                 self.poses = {}
-                self.client = SimpleNamespace(get_angles=lambda: [0.]*6)
+                self.client = SimpleNamespace(get_angles=lambda: [0.]*6,
+                    get_gripper_value=lambda _:100,is_gripper_moving=lambda:0)
             def __enter__(self): return self
             def __exit__(self, *_): pass
             def check_ready(self): pass
@@ -353,6 +379,10 @@ class TrialOrderTests(unittest.TestCase):
                 if fail_return:
                     with self.assertRaisesRegex(RuntimeError, "return failed"):
                         experiment.trial(args, reference, FakeDrive(), directory, 1, angle)
+                elif fail_reset:
+                    with patch.object(experiment, "reset_open_gripper", side_effect=RuntimeError("reset failed")):
+                        with self.assertRaisesRegex(RuntimeError, "reset failed"):
+                            experiment.trial(args, reference, FakeDrive(), directory, 1, angle)
                 else:
                     experiment.trial(args, reference, FakeDrive(), directory, 1, angle)
             saved = json.loads((directory / "result.json").read_text(encoding="utf-8"))
@@ -381,8 +411,31 @@ class TrialOrderTests(unittest.TestCase):
         self.assertIn("close", events)
         self.assertEqual(saved["status"], "grasped")
 
+    def test_failed_reset_preserves_the_already_recorded_grasp(self):
+        events,saved=self.exercise_trial(fail_reset=True)
+        self.assertIn('close',events)
+        self.assertEqual(saved['status'],'grasped')
+        self.assertEqual(saved['post_grasp_status'],'failed')
+        self.assertEqual(saved['error'],'reset failed')
+
 
 class MeasurementTests(unittest.TestCase):
+    def test_vertical_guard_saves_the_sample_that_triggered_stop(self):
+        from arm_controller import ArmController,ArmError
+        arm=ArmController.__new__(ArmController)
+        actual=np.array([5.8,0.,100.,180.,0.,0.])
+        arm.client=SimpleNamespace(send_coords=lambda *args,**kw:None,
+                                   is_moving=lambda:0,get_coords=lambda:actual.tolist())
+        arm.check_error=lambda:None
+        arm.gripper_tip=lambda pose:pose[:3]
+        expected=np.array([0.,0.,100.,180.,0.,0.])
+        with self.assertRaisesRegex(ArmError,'5.80'):
+            arm.send_and_measure_linear(expected,expected,0.,'test descent',
+                                        vertical_tip_xy=np.array([0.,0.]))
+        self.assertEqual(len(arm.linear_motion_measurements),1)
+        self.assertAlmostEqual(arm.linear_motion_measurements[-1]['lateral_error_mm'],5.8)
+        self.assertEqual(arm.linear_motion_measurements[-1]['actual_tip_mm'][0],5.8)
+
     def test_alignment_retries_transient_missing_feedback_but_stops_on_repeated_loss(self):
         from arm_controller import ArmController,ArmError
         from unittest.mock import Mock

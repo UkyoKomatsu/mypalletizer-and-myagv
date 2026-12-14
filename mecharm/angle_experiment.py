@@ -448,6 +448,39 @@ def mounting_transform(args, origin, current):
     return base_transform(origin, current, 0., mount)
 
 
+def reset_open_gripper(arm, zero_pose, target_height, stable):
+    """Retract after release before the next manual LEGO placement; no base motion."""
+    from arm_controller import ArmError
+    started = time.monotonic()
+    value = arm.client.get_gripper_value(config.GRIPPER_TYPE)
+    if (arm.client.is_gripper_moving() != 0 or not isinstance(value, int)
+            or abs(value-config.GRIPPER_OPEN_VALUE) > 5):
+        raise ArmError("次試行への退避前に爪の開放を確認できません")
+    start = stable(arm)
+    tip = arm.gripper_tip(start)
+    floor = target_height + 20.
+    report = dict(start_pose=start.tolist(), minimum_tip_z_mm=floor)
+    if tip[2] < floor + 5.:
+        travel = max(40., floor+15.-tip[2])
+        if travel > 60.:
+            raise ArmError("次試行への退避距離が確認済みの範囲を超えます")
+        upward = start.copy()
+        upward[2] += travel
+        arm.measured_linear(upward, upward, tip[2]-2., "開いた爪の上方退避",
+                            use_tip_reference=True)
+        raised = stable(arm)
+        raised_tip = arm.gripper_tip(raised)
+        if raised_tip[2] < floor+5. or np.linalg.norm(raised_tip[:2]-tip[:2]) > 8.:
+            raise ArmError("次試行への上方退避の高さ・横ずれを確認できません")
+        report["raised_pose"] = raised.tolist()
+    if arm.gripper_tip(zero_pose)[2] < floor+5.:
+        raise ArmError("次試行のサーチ姿勢に高さの余裕がありません")
+    arm.check_linear_path(zero_pose, "次試行のサーチへの復帰")
+    arm.measured_linear(zero_pose, zero_pose, floor, "次試行のサーチへの復帰")
+    report.update(returned_pose=stable(arm).tolist(), elapsed_s=time.monotonic()-started)
+    return report
+
+
 def trial(args, reference, drive, directory, index, angle, *, baseline_registration=False):
     from arm_controller import finite_vector, orientation_error
     from center_grasp import survey_center, plan_center
@@ -572,6 +605,7 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
             write_json(directory / "result.json", result)
             result["grasp_motion"] = arm.pick_centered(plan, home_seed, floor_return, lift_and_stow=False)
             result["grasp_measurements"] = getattr(arm, "grasp_measurements", [])
+            result["linear_motion_measurements"] = getattr(arm, "linear_motion_measurements", [])
             result["status"] = "grasped_image_unmeasurable"
             try:
                 result["grasp_image"] = capture_grasp(args, directory)
@@ -600,14 +634,24 @@ def trial(args, reference, drive, directory, index, angle, *, baseline_registrat
                 raise RuntimeError("Baseline image was not measurable; robots remain stopped")
             input("把持状態の記録が完了しました。手を離してEnterを押すと爪を開きます: ")
             arm.set_gripper(opening=True)
+            result["reset_motion"] = reset_open_gripper(arm, zero_pose, target_height, stable)
+            result["reset_status"] = "returned_to_search"
+            result["robot_elapsed_s"] = result["elapsed_s"] + result["reset_motion"]["elapsed_s"]
+            write_json(directory / "result.json", result)
     except (Exception, KeyboardInterrupt) as exc:
-        result["status"] = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
+        failure_status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
+        if result["status"] in ("grasped", "grasped_image_unmeasurable"):
+            # Preserve the recorded grasp outcome if acknowledgement/release/reset fails.
+            result["post_grasp_status"] = failure_status
+        else:
+            result["status"] = failure_status
         result["error"] = str(exc) or type(exc).__name__
         if isinstance(exc, AgvMotionError):
             result["agv_failure"] = exc.receipt
-        result["elapsed_s"] = time.monotonic()-started
+        result.setdefault("elapsed_s", time.monotonic()-started)
         result["survey_last_frame"] = recorder.last
         result["grasp_measurements"] = getattr(arm, "grasp_measurements", [])
+        result["linear_motion_measurements"] = getattr(arm, "linear_motion_measurements", [])
         write_json(directory / "result.json", result)
         aggregate(args.output)
         # Do not drive home blindly after a camera/arm/odometry failure.
