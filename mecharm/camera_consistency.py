@@ -126,6 +126,7 @@ def collect(args):
     completed={s['index'] for s in data['samples']}
     previous_motion=data.get('linear_motion_measurements',[])
     config.MOVE_SPEED=5;config.LINEAR_SPEED=3;config.MOTION_TIMEOUT_S=60.;config.GRASP_TIP_DEPTH_MM=8.
+    data['post_move_settle_wait_s']=2.
     write_json(receipt,data)
     try:
         drive=None
@@ -168,6 +169,10 @@ def collect(args):
                     data.setdefault('read_recoveries',[]).append(value);write_json(receipt,data)
                     print('STOPPED_READ_RETRY',stage,value['attempt'],flush=True)
                 move_camera_pose(arm,pose,args.minimum_tip_z,stage,recovery)
+                # Stopped servo feedback can still settle after the endpoint
+                # check. This wait does not replace or relax observe_center's
+                # independent before/after stationary-pose checks.
+                sleep(data['post_move_settle_wait_s'])
                 seed=np.asarray(arm.client.get_angles());arm.poses['SEARCH_ANGLES']=seed
                 directory=args.output/('view_%02d'%item['index']);attempt=1
                 while directory.exists():
