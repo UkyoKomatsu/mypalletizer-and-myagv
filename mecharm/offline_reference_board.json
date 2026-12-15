@@ -1,0 +1,132 @@
+{
+  "dictionary": "DICT_4X4_50",
+  "units": "mm",
+  "corner_order": [
+    "top_left",
+    "top_right",
+    "bottom_right",
+    "bottom_left"
+  ],
+  "axes": {
+    "x": "right",
+    "y": "page_top",
+    "z": "up_from_page"
+  },
+  "origin": "center of the four marker centers, on printed plane",
+  "nominal_marker_edge_mm": 24,
+  "actual_marker_edge_xy_mm": [
+    24.0,
+    24.0
+  ],
+  "ruler_nominal_mm": 100,
+  "ruler_measured_xy_mm": [
+    100,
+    100
+  ],
+  "print_scale_xy": [
+    1.0,
+    1.0
+  ],
+  "markers": [
+    {
+      "id": 0,
+      "corners_mm": [
+        [
+          -77.0,
+          52.0,
+          0
+        ],
+        [
+          -53.0,
+          52.0,
+          0
+        ],
+        [
+          -53.0,
+          28.0,
+          0
+        ],
+        [
+          -77.0,
+          28.0,
+          0
+        ]
+      ]
+    },
+    {
+      "id": 1,
+      "corners_mm": [
+        [
+          53.0,
+          52.0,
+          0
+        ],
+        [
+          77.0,
+          52.0,
+          0
+        ],
+        [
+          77.0,
+          28.0,
+          0
+        ],
+        [
+          53.0,
+          28.0,
+          0
+        ]
+      ]
+    },
+    {
+      "id": 2,
+      "corners_mm": [
+        [
+          53.0,
+          -28.0,
+          0
+        ],
+        [
+          77.0,
+          -28.0,
+          0
+        ],
+        [
+          77.0,
+          -52.0,
+          0
+        ],
+        [
+          53.0,
+          -52.0,
+          0
+        ]
+      ]
+    },
+    {
+      "id": 3,
+      "corners_mm": [
+        [
+          -77.0,
+          -28.0,
+          0
+        ],
+        [
+          -53.0,
+          -28.0,
+          0
+        ],
+        [
+          -53.0,
+          -52.0,
+          0
+        ],
+        [
+          -77.0,
+          -52.0,
+          0
+        ]
+      ]
+    }
+  ]
+}
